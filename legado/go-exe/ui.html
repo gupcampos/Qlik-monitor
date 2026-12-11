@@ -1,0 +1,591 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Monitor de cargas Qlik</title>
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#d5dbe0,#16191c);--panel:light-dark(#fff,#1f2327);--ink:light-dark(#0b0c0d,#eef1f3);--mute:light-dark(#4a5560,#9aa4ad);--line:light-dark(#b6bfc7,#30363c);--red:#e8251a;--redbg:light-dark(#fde7e5,#3a1714);--amb:light-dark(#9a5b00,#f2b13c);--ambbg:light-dark(#fff3dc,#33270f);--okbg:light-dark(#e6f4ec,#13281d);--ok:light-dark(#11663d,#5fd39a)}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.55 "Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:"Segoe UI Variable Display","Segoe UI",sans-serif;font-weight:600;line-height:1.1;margin:0}
+button{font:600 14px "Segoe UI",sans-serif;min-height:40px;padding:0 16px;border-radius:6px;border:1.5px solid var(--ink);background:var(--ink);color:var(--panel);cursor:pointer;display:inline-flex;align-items:center;gap:8px}
+button.ghost{background:transparent;color:var(--ink)}button:disabled{opacity:.45;cursor:default}
+button.red{background:var(--red);border-color:var(--red);color:#fff}
+:focus-visible{outline:3px solid var(--red);outline-offset:2px}
+input,textarea,select{font:15px "Segoe UI",sans-serif;color:var(--ink);background:var(--panel);border:1.5px solid var(--line);border-radius:6px;padding:9px 12px;width:100%}
+label{font-size:13px;color:var(--mute);display:block;margin-bottom:4px}
+code,pre{font:12.5px/1.5 Consolas,"Cascadia Mono",monospace}
+.wrap{max-width:1280px;margin:0 auto;padding:0 24px}
+@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+
+/* topo */
+.top{background:var(--ink);color:var(--panel)}
+.top .wrap{display:flex;flex-wrap:wrap;align-items:center;gap:10px 24px;padding-block:14px 0}
+.brand{flex:1 1 300px;display:flex;gap:14px;align-items:center;padding-bottom:12px}
+.logo{width:38px;height:38px;border-radius:8px;background:var(--red);display:grid;place-items:center}
+.brand h1{font-size:24px}.brand p{margin:2px 0 0;font-size:13px;opacity:.7}
+.top .go{background:var(--red);border-color:var(--red);color:#fff;margin-bottom:12px;min-height:44px;font-size:15px}
+.tabs{display:flex;gap:4px;flex-basis:100%}
+.tabs button{background:transparent;border:0;border-radius:6px 6px 0 0;color:var(--panel);opacity:.7;min-height:42px}
+.tabs button[aria-selected=true]{background:var(--bg);color:var(--ink);opacity:1}
+
+/* painel */
+.board{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);gap:20px;padding-block:22px}
+@media(max-width:920px){.board{grid-template-columns:minmax(0,1fr)}}
+.card{background:var(--panel);border-radius:10px;padding:22px}
+.ro{align-self:start;position:sticky;top:12px}
+.lbl{font-size:13px;color:var(--mute)}
+.big{font:700 112px/.9 "Segoe UI Variable Display","Segoe UI",sans-serif;margin:8px 0 6px}.big.bad{color:var(--red)}
+.verdict{font-size:21px;font-weight:600;line-height:1.25;margin-bottom:16px}
+.meter{display:flex;height:10px;border-radius:5px;overflow:hidden;margin:0 0 16px;background:var(--line)}.meter i{display:block}
+.counts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1px;background:var(--line);border:1px solid var(--line);border-radius:8px;overflow:hidden}
+.counts div{background:var(--panel);padding:11px 14px}.counts b{display:block;font-size:27px;line-height:1.1}.counts span{font-size:13px;color:var(--mute)}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:end;margin-top:16px}
+.row>div{flex:1 1 160px}
+.note{font-size:13px;color:var(--mute)}
+.banner{border-radius:8px;padding:12px 16px;margin-top:18px;font-size:14px}
+.banner.err{background:var(--redbg)}.banner.err b{color:var(--red)}
+.banner.ok{background:var(--okbg)}.banner.ok b{color:var(--ok)}
+
+/* progresso */
+.steps{list-style:none;margin:14px 0 0;padding:0;display:flex;flex-direction:column;gap:6px;max-height:420px;overflow:auto}
+.steps li{display:flex;gap:10px;align-items:flex-start;font-size:14px}
+.steps li::before{content:"";flex:none;width:10px;height:10px;border-radius:50%;margin-top:6px;background:var(--ink)}
+.steps li.bad::before{background:var(--red)}.steps li.warn::before{background:var(--amb)}
+.steps li.now::before{background:transparent;border:2px solid var(--red);border-top-color:transparent;width:12px;height:12px;margin-top:5px;animation:spin .8s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+
+/* tasks */
+.list{display:flex;flex-direction:column;gap:8px}
+.task{background:var(--panel);border-radius:8px;border-left:6px solid var(--line)}
+.task.fail{border-left-color:var(--red)}.task.notrun,.task.skip{border-left-color:var(--amb)}.task.ok{border-left-color:var(--ink)}
+.task>summary{list-style:none;cursor:pointer;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 14px;padding:12px 16px}
+.task>summary::-webkit-details-marker{display:none}
+.tn{font-weight:600;overflow-wrap:anywhere}.tm{font-size:13px;color:var(--mute)}
+.badge{font-size:12.5px;font-weight:600;padding:3px 10px;border-radius:20px;align-self:start;white-space:nowrap;border:1px solid var(--line)}
+.fail .badge{background:var(--red);color:#fff;border-color:var(--red)}.notrun .badge,.skip .badge{background:var(--ambbg);color:var(--amb);border-color:transparent}
+.tb{padding:0 16px 16px;display:flex;flex-direction:column;gap:12px}
+.msgs{margin:0;padding-left:18px;font-size:14px}
+.warn{background:var(--ambbg);border-radius:6px;padding:10px 14px;font-size:14px}.warn b{color:var(--amb)}
+.diag{border:1.5px solid var(--line);border-radius:8px;padding:14px 16px}
+.diag h3{font-size:17px;margin-bottom:6px}.diag h3 small{font-weight:400;font-size:13px;color:var(--mute)}
+.diag p{margin:4px 0}.diag ol{margin:6px 0;padding-left:20px}
+.diag pre{background:var(--redbg);padding:8px 10px;border-radius:6px;white-space:pre-wrap;overflow-wrap:anywhere;margin:6px 0}
+.acts{display:flex;flex-wrap:wrap;gap:8px}
+.logview{max-height:420px;overflow:auto;background:var(--bg);border-radius:6px;padding:10px;white-space:pre;margin:0}
+.empty{text-align:center;padding:48px 24px}
+.empty h2{font-size:26px;margin-bottom:8px}
+
+/* avulso e config */
+.page{padding-block:22px;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:20px}
+@media(max-width:920px){.page{grid-template-columns:minmax(0,1fr)}}
+.page h2{font-size:22px;margin-bottom:6px}.page .lead{color:var(--mute);margin:0 0 16px;font-size:14px}
+.drop{border:2px dashed var(--line);border-radius:8px;padding:22px;text-align:center;color:var(--mute)}.drop.on{border-color:var(--red);color:var(--ink)}
+textarea{min-height:200px;font:12.5px/1.5 Consolas,monospace;margin-top:10px}
+.grid2{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px}
+@media(max-width:600px){.grid2{grid-template-columns:minmax(0,1fr)}}
+.field{margin-bottom:12px}
+.stack{display:flex;flex-direction:column;gap:20px}
+.pill{display:inline-block;font-size:13px;padding:3px 10px;border-radius:20px;background:var(--bg)}
+.pill.on{background:var(--okbg);color:var(--ok);font-weight:600}
+.hidden{display:none!important}
+.fgrid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px 16px}
+@media(max-width:920px){.fgrid{grid-template-columns:minmax(0,1fr)}.span2,.span3{grid-column:auto!important}}
+.span2{grid-column:span 2}.span3{grid-column:1/-1}
+fieldset{border:0;padding:0;margin:0 0 12px}legend{font-size:13px;color:var(--mute);margin-bottom:6px;padding:0}
+.checks{display:flex;flex-wrap:wrap;gap:6px 16px}.checks label{display:flex;gap:6px;align-items:center;font-size:14px;color:var(--ink);margin:0;cursor:pointer}
+.checks input,.tbl input[type=checkbox]{width:18px;height:18px;margin:0;accent-color:var(--red)}
+.inl{display:flex;gap:8px;align-items:center}.inl input{flex:1}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:6px}.chips:empty{display:none}
+.chip{display:inline-flex;align-items:center;gap:4px;background:var(--ink);color:var(--panel);border-radius:20px;padding:2px 4px 2px 12px;font-size:13px}
+.chip button{min-height:24px;width:24px;padding:0;justify-content:center;border:0;background:transparent;color:inherit;font-size:16px}
+.seg{display:inline-flex;border:1.5px solid var(--ink);border-radius:8px;overflow:hidden;margin:4px 0 18px}
+.seg button{border:0;border-radius:0;background:transparent;color:var(--ink)}.seg button[aria-pressed=true]{background:var(--ink);color:var(--panel)}
+.selhead{display:flex;flex-wrap:wrap;justify-content:space-between;gap:12px;align-items:flex-start}
+.prow{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) 44px;gap:8px;margin-bottom:8px}
+.prow button{padding:0;justify-content:center}
+.tblwrap{max-height:380px;overflow:auto;border:1px solid var(--line);border-radius:8px;margin-top:12px}
+.tbl{width:100%;border-collapse:collapse;font-size:13.5px}
+.tbl th{position:sticky;top:0;background:var(--panel);text-align:left;font-weight:600;color:var(--mute);font-size:12.5px;padding:8px 10px;border-bottom:1px solid var(--line)}
+.tbl td{padding:7px 10px;border-bottom:1px solid var(--line);vertical-align:top}.tbl tr:last-child td{border-bottom:0}
+.tbl tr.off td{color:var(--mute)}
+.prevhead{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:baseline;margin-top:16px}.prevhead b{font-size:18px}
+.fbar{background:var(--panel);border-radius:8px;padding:12px 14px;margin-bottom:8px;display:flex;flex-direction:column;gap:10px}
+.frow{display:flex;flex-wrap:wrap;gap:6px;align-items:center}.frow>.lbl{flex:0 0 100%;margin-bottom:-2px}
+.fchip{min-height:34px;padding:0 12px;border-radius:18px;border:1.5px solid var(--line);background:transparent;color:var(--ink);font-weight:500;font-size:13.5px}
+.fchip span{color:var(--mute);font-weight:600}.fchip.on{background:var(--ink);border-color:var(--ink);color:var(--panel)}.fchip.on span{color:var(--panel);opacity:.75}
+.fchip.k-fail.on{background:var(--red);border-color:var(--red);color:#fff}
+.fcount{font-size:13px;color:var(--mute);margin-left:auto}
+.brk{margin-top:16px}.brk h3{font-size:15px;margin-bottom:8px}
+.brk button{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 10px;width:100%;background:transparent;border:0;color:var(--ink);padding:5px 6px;min-height:0;border-radius:6px;text-align:left;font-weight:500}
+.brk button:hover,.brk button.on{background:var(--bg)}.brk button.on{outline:1.5px solid var(--ink)}
+.brk i{grid-column:1/-1;display:block;height:6px;border-radius:3px;background:var(--red)}
+.modal{position:fixed;inset:0;background:rgba(0,0,0,.45);display:grid;place-items:center;z-index:8;padding:20px}
+.modal>div{background:var(--panel);border-radius:12px;padding:22px;width:min(760px,100%);max-height:90vh;display:flex;flex-direction:column;gap:12px}
+.modal h2{font-size:22px}.modal ol{margin:0;padding-left:20px}.modal textarea{min-height:220px;flex:1;margin:0}
+.toast{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:var(--ink);color:var(--panel);padding:10px 18px;border-radius:8px;font-size:14px;z-index:9}
+</style>
+</head>
+<body>
+<header class="top"><div class="wrap">
+  <div class="brand">
+    <div class="logo" aria-hidden="true"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round"><path d="M3 12h4l3-7 4 14 3-7h4"/></svg></div>
+    <div><h1>Monitor de cargas Qlik</h1><p id="sub">Carregando…</p></div>
+  </div>
+  <button class="go" id="btnGo">Verificar agora</button>
+  <nav class="tabs" role="tablist">
+    <button role="tab" data-v="painel" aria-selected="true">Painel do dia</button>
+    <button role="tab" data-v="avulso" aria-selected="false">Anexar log</button>
+    <button role="tab" data-v="config" aria-selected="false">Configuração</button>
+  </nav>
+</div></header>
+
+<main class="wrap" id="v-painel">
+  <div id="welcome" class="card empty hidden" style="margin-top:22px">
+    <h2>Vamos configurar</h2>
+    <p class="note" style="font-size:15px;max-width:52ch;margin:0 auto 18px">Informe o endereço da QMC, o seu usuário do Qlik e quais tasks devem ser verificadas todo dia. Leva um minuto.</p>
+    <button data-goto="config">Abrir a configuração</button>
+  </div>
+  <div class="board" id="board">
+    <section class="card ro" id="ro"></section>
+    <section><div id="fbar"></div><div class="list" id="list"></div></section>
+  </div>
+</main>
+
+<main class="wrap page hidden" id="v-avulso">
+  <section class="card">
+    <h2>Anexar um log manualmente</h2>
+    <p class="lead">Use quando o log não pôde ser baixado ou quando quiser analisar outro log. Arraste o arquivo, escolha-o ou cole o conteúdo.</p>
+    <div class="drop" id="drop"><p style="margin:0 0 10px">Arraste o arquivo .log aqui</p><button class="ghost" id="btnPick">Escolher arquivo</button><input type="file" id="filePick" accept=".log,.txt,text/plain" hidden></div>
+    <textarea id="paste" placeholder="…ou cole aqui o conteúdo do log"></textarea>
+    <div class="grid2" style="margin-top:12px">
+      <div><label for="selTask">Este log é de</label><select id="selTask"></select></div>
+      <div style="align-self:end"><button id="btnAnalisar" style="width:100%">Analisar log</button></div>
+    </div>
+    <p class="note" id="arqNome"></p>
+  </section>
+  <section id="avOut" class="card"><p class="note" style="margin:0">O diagnóstico aparece aqui: a causa provável, a linha do log que mostra o erro e os passos para resolver. Se você escolher uma task, o painel do dia é atualizado com o log anexado.</p></section>
+</main>
+
+<main class="wrap hidden" id="v-config">
+  <div class="page" style="padding-bottom:0">
+    <section class="card">
+      <h2>Conexão</h2>
+      <p class="lead">Se você abre <code>https://qlik.empresa.local/qmc</code>, o endereço é <code>qlik.empresa.local</code>.</p>
+      <div class="field"><label for="cServ">Endereço da QMC</label><input id="cServ" placeholder="qlik.empresa.local" autocomplete="off"></div>
+      <div class="grid2">
+        <div class="field"><label for="cPasta">Pasta dos relatórios e logs</label><input id="cPasta" placeholder="C:\QlikMonitor" autocomplete="off"></div>
+        <div class="field"><label for="cTimeout">Tempo máximo para baixar cada log (segundos)</label><input id="cTimeout" type="number" min="10" max="900" step="5" value="60"></div>
+      </div>
+      <p class="note" style="margin:0 0 12px">Se o download passar desse tempo, ele é cancelado e a task fica como “Log indisponível”; dá para anexar o log depois.</p>
+      <div class="acts"><button id="btnCfg">Salvar conexão</button></div>
+    </section>
+    <section class="card">
+      <h2>Usuário do Qlik</h2>
+      <p class="lead">O mesmo usuário e senha da QMC. Fica guardado com a criptografia do Windows: só o seu usuário, neste computador, consegue ler.</p>
+      <div class="grid2">
+        <div class="field"><label for="cUser">Usuário</label><input id="cUser" placeholder="DOMINIO\usuario" autocomplete="off"></div>
+        <div class="field"><label for="cPass">Senha</label><input id="cPass" type="password" autocomplete="new-password"></div>
+      </div>
+      <div class="field"><label for="cKey">Chave da API do Claude (opcional, para análise do log com IA)</label><input id="cKey" type="password" autocomplete="off" placeholder="sk-ant-…"></div>
+      <div class="acts"><button id="btnCred">Salvar usuário</button><button class="ghost" id="btnTestar">Testar conexão</button><button class="ghost hidden" id="btnRemKey">Remover chave do Claude</button></div>
+      <div id="testOut"></div>
+    </section>
+  </div>
+
+  <section class="card" id="selCard" style="margin-top:20px">
+    <div class="selhead">
+      <div><h2 style="font-size:22px;margin-bottom:6px">Quais tasks monitorar</h2><p class="lead" style="margin:0" id="fDesc"></p></div>
+      <button class="ghost" id="btnCat">Carregar tasks do Qlik</button>
+    </div>
+    <div class="seg" style="margin-top:16px"><button data-m="filtros" aria-pressed="true">Por filtros, como na QMC</button><button data-m="selecao" aria-pressed="false">Escolher na lista</button></div>
+
+    <div id="fPanel">
+      <div class="fgrid">
+        <fieldset><legend>Tipo de task</legend><div class="checks" id="fTipos">
+          <label><input type="checkbox" value="reload"> Recarga</label><label><input type="checkbox" value="external"> Programa externo</label><label><input type="checkbox" value="usersync"> Sincronização de usuários</label></div></fieldset>
+        <div class="field span2"><label for="fTagIn">Tags</label><div class="chips" id="fTags"></div>
+          <div class="inl"><input id="fTagIn" list="dlTags" placeholder="Digite ou escolha uma tag e tecle Enter"><button class="ghost" id="fTagAdd">Adicionar</button></div>
+          <div class="checks" style="margin-top:8px"><label><input type="radio" name="ftm" value="0" checked> Tem qualquer uma das tags</label><label><input type="radio" name="ftm" value="1"> Tem todas as tags</label></div></div>
+        <div class="field"><label for="fNome">Nome da task</label><div class="inl"><select id="fNomeModo" style="flex:0 0 160px"><option value="contem">contém</option><option value="comeca">começa com</option><option value="termina">termina com</option><option value="igual">é igual a</option><option value="regex">regex</option></select><input id="fNome"></div></div>
+        <div class="field"><label for="fExcl">Excluir nomes que contêm</label><input id="fExcl" placeholder="teste, homolog"></div>
+        <div class="field"><label for="fApp">App / recurso associado (contém)</label><input id="fApp" list="dlApps"></div>
+        <div class="field"><label for="fStream">Stream do app</label><input id="fStream" list="dlStreams"></div>
+        <div class="field"><label for="fDono">Dono do app</label><input id="fDono" placeholder="DOMINIO\usuario ou nome"></div>
+        <div class="field"><label for="fMod">Modificada por</label><input id="fMod" placeholder="usuário"></div>
+        <div class="field"><label for="fHab">Habilitada</label><select id="fHab"><option value="">Todas</option><option value="sim">Só habilitadas</option><option value="nao">Só desabilitadas</option></select></div>
+        <fieldset class="span2"><legend>Status da última execução</legend><div class="checks" id="fStatus">
+          <label><input type="checkbox" value="sucesso"> Sucesso</label><label><input type="checkbox" value="falha"> Falha</label><label><input type="checkbox" value="abortada"> Abortada</label><label><input type="checkbox" value="pulada"> Pulada</label><label><input type="checkbox" value="nunca"> Nunca executou</label><label><input type="checkbox" value="andamento"> Em andamento</label></div>
+          <p class="note" style="margin:6px 0 0">Deixe tudo desmarcado para não filtrar por status.</p></fieldset>
+        <div class="field span3"><label>Propriedades personalizadas (nome e valor; valor vazio = qualquer valor)</label><div id="fProps"></div><button class="ghost" id="fPropAdd">Adicionar propriedade</button></div>
+      </div>
+      <div class="acts"><button class="ghost" id="fLimpar">Limpar filtros</button></div>
+    </div>
+
+    <div id="sPanel" class="hidden">
+      <div class="inl"><input id="sBusca" placeholder="Buscar por nome, app, stream ou tag"><button class="ghost" id="sTodas">Marcar visíveis</button><button class="ghost" id="sNenhuma">Desmarcar visíveis</button></div>
+    </div>
+
+    <div id="fPrev"></div>
+    <div class="acts" style="margin-top:16px;align-items:center"><button id="btnSel">Salvar seleção</button><span class="note" id="selMsg"></span></div>
+    <datalist id="dlTags"></datalist><datalist id="dlApps"></datalist><datalist id="dlStreams"></datalist><datalist id="dlProps"></datalist><div id="dlVals"></div>
+  </section>
+
+  <div class="page">
+    <section class="card">
+      <h2>Verificação diária</h2>
+      <p class="lead">O Windows roda a verificação sozinho no horário escolhido, com o seu usuário. Se o computador estiver desligado, roda assim que você entrar. A janela só abre quando alguma task precisar de atenção.</p>
+      <div id="agStatus" style="margin-bottom:14px"><span class="pill">Consultando…</span></div>
+      <div class="grid2">
+        <div class="field"><label for="cHora">Horário</label><input id="cHora" type="time" value="09:00"></div>
+        <div style="align-self:end;margin-bottom:12px" class="acts"><button id="btnAgendar">Agendar</button><button class="ghost hidden" id="btnDesagendar">Remover</button></div>
+      </div>
+      <p class="note">Depois de agendar, não mova o qlik-monitor.exe de pasta.</p>
+    </section>
+    <section class="card">
+      <h2>Como funciona</h2>
+      <ol style="margin:8px 0 0;padding-left:20px;display:flex;flex-direction:column;gap:6px">
+        <li>Entra no Qlik com o seu usuário (login do Windows ou a tela de login).</li>
+        <li>Seleciona as tasks pelos filtros ou pela lista escolhida e confere a última execução de cada uma.</li>
+        <li>Para cada falha, baixa o log da execução. Se não conseguir, avisa “Log indisponível”.</li>
+        <li>Lê o log e aponta a causa e a solução, por regras de erros conhecidos ou pelo Claude.</li>
+        <li>Guarda o resultado na pasta: relatório HTML, JSON do dia e os logs.</li>
+      </ol>
+      <p class="note" id="verInfo"></p>
+    </section>
+  </div>
+</main>
+
+<input type="file" id="fileAttach" accept=".log,.txt,text/plain" hidden>
+
+<script>
+{
+const T='{{TOKEN}}';
+const $=s=>document.querySelector(s);
+const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+async function api(p,data){
+  const r=await fetch(p,{method:data!==undefined?'POST':'GET',headers:{'X-Token':T,'Content-Type':'application/json'},body:data!==undefined?JSON.stringify(data):undefined});
+  const j=await r.json().catch(()=>({erro:'resposta inválida do programa'}));
+  if(!r.ok)throw new Error(j.erro||('HTTP '+r.status));
+  return j;
+}
+const toast=m=>{const d=document.createElement('div');d.className='toast';d.textContent=m;document.body.appendChild(d);setTimeout(()=>d.remove(),2600)};
+const fmtT=s=>{if(!s)return '—';const d=new Date(s);return isNaN(d)?'—':d.toLocaleString('pt-BR',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'})};
+const fmtDur=ms=>{if(!ms)return '';const s=Math.round(ms/1000);return s<60?s+' s':Math.floor(s/60)+' min '+String(s%60).padStart(2,'0')+' s'};
+const fmtDay=(d,h)=>{const [y,m,dd]=d.split('-');return (d===h?'Hoje, ':'')+dd+'/'+m+'/'+y};
+
+const S={st:null,dia:null,sel:null,view:'painel',prog:null,busy:false,logs:{}};
+const KL={fail:'Falhou',notrun:'Não rodou hoje',skip:'Pulada',run:'Em execução',ok:'Sucesso'};
+const ORD={fail:0,notrun:1,skip:2,run:3,ok:4};
+function kind(t){const c=t.statusCode;if(c===7)return t.ranToday?'ok':'notrun';if(c===6||c===8||c===11)return 'fail';if(c===9)return 'skip';if((c>=1&&c<=5)||c===10)return 'run';return 'notrun'}
+
+/* ---------- navegação ---------- */
+function show(v){S.view=v;for(const b of document.querySelectorAll('.tabs button'))b.setAttribute('aria-selected',b.dataset.v===v);
+  for(const id of ['painel','avulso','config'])$('#v-'+id).classList.toggle('hidden',id!==v);
+  if(v==='config'){loadAgenda();if(!S.fInit){S.fInit=true;loadF();if(S.st&&S.st.config&&S.st.usuario&&!CAT)loadCat()}}if(v==='avulso')fillTaskSel();}
+document.querySelector('.tabs').addEventListener('click',e=>{const b=e.target.closest('button');if(b)show(b.dataset.v)});
+
+/* ---------- estado ---------- */
+async function loadEstado(){
+  S.st=await api('/api/estado');const c=S.st.config;
+  $('#sub').textContent=c?`QMC ${c.servidor} · ${S.st.filtroDesc||''}${S.st.usuario?' · '+S.st.usuario:''}`:'Ainda não configurado';
+  $('#verInfo').textContent='Versão '+S.st.versao;
+  if(c){$('#cServ').value=c.servidor;$('#cPasta').value=c.pasta;$('#cTimeout').value=c.timeoutLog||60}else if(!$('#cPasta').value)$('#cPasta').value='C:\\QlikMonitor';
+  if(S.st.usuario)$('#cUser').value=S.st.usuario;
+  $('#cPass').placeholder=S.st.usuario?'(mantém a senha salva)':'';
+  $('#cKey').placeholder=S.st.temChave?'(chave salva — deixe vazio para manter)':'sk-ant-…';
+  $('#btnRemKey').classList.toggle('hidden',!S.st.temChave);
+  const ready=!!(c&&S.st.usuario);
+  $('#welcome').classList.toggle('hidden',ready);$('#board').classList.toggle('hidden',!ready&&!(S.st.dias||[]).length);
+  $('#btnGo').disabled=!ready;
+  const dias=S.st.dias||[];
+  if(!S.sel||!dias.includes(S.sel))S.sel=dias[0]||null;
+  if(S.st.erroAuto)S.erroAuto=S.st.erroAuto;
+  if(S.sel)await loadDia(S.sel);else{S.dia=null;render()}
+  if(S.st.arquivo){S.arquivo=S.st.arquivo;$('#paste').value=S.arquivo.texto;$('#arqNome').textContent='Arquivo: '+S.arquivo.nome;show('avulso')}
+  else if(!c||!S.st.usuario)show(S.view==='painel'&&!c?'painel':S.view);
+}
+async function loadDia(d){try{S.dia=await api('/api/dia?data='+encodeURIComponent(d));S.sel=d}catch(e){S.dia=null}render()}
+
+/* ---------- painel ---------- */
+function render(){
+  const ro=$('#ro'),list=$('#list');
+  if(S.prog&&(S.prog.rodando||S.prog.erro)){renderProg();}
+  else if(!S.dia){ro.innerHTML=`<div class="lbl">Nenhuma verificação ainda</div><div class="big">—</div><div class="verdict">Clique em “Verificar agora” para consultar as tasks.</div>${errBanner()}`;list.innerHTML='';return}
+  else renderRO();
+  if(!S.dia){list.innerHTML='';$('#fbar').innerHTML='';return}
+  const ts=allTasks();
+  if(!ts.length){$('#fbar').innerHTML='';list.innerHTML='<div class="card empty"><h2>Nenhuma task atende aos filtros</h2><p class="note">Revise “Quais tasks monitorar” em Configuração.</p></div>';return}
+  $('#fbar').innerHTML=fbarHTML(ts);renderList();
+}
+/* ---------- filtro por tipo de erro ---------- */
+S.fx={k:new Set(),c:new Set(),q:''};
+const allTasks=()=>S.dia?S.dia.tasks.map(t=>({...t,k:kind(t)})).sort((a,b)=>ORD[a.k]-ORD[b.k]||a.name.localeCompare(b.name)):[];
+const catOf=t=>t.diagnostico&&t.diagnostico.categoria?t.diagnostico.categoria:'';
+function passa(t){
+  if(S.fx.k.size&&!S.fx.k.has(t.k))return false;
+  if(S.fx.c.size&&!S.fx.c.has(catOf(t)))return false;
+  const q=S.fx.q.trim().toLowerCase();
+  return !q||[t.name,t.app,t.stream,catOf(t),(t.details||[]).join(' '),t.diagnostico?t.diagnostico.trecho:''].join(' ').toLowerCase().includes(q);
+}
+function contar(ts,f){const m=new Map();for(const t of ts){const v=f(t);if(v)m.set(v,(m.get(v)||0)+1)}return [...m].sort((a,b)=>b[1]-a[1]||a[0].localeCompare(b[0]))}
+function fbarHTML(ts){
+  const ks=contar(ts,t=>t.k).sort((a,b)=>ORD[a[0]]-ORD[b[0]]),cs=contar(ts,catOf);
+  const chip=(tp,v,l,n)=>{const on=S.fx[tp].has(v);return `<button class="fchip${on?' on':''}${tp==='k'?' k-'+v:''}" data-fx="${tp}" data-v="${esc(v)}" aria-pressed="${on}">${esc(l)} <span>${n}</span></button>`};
+  const ativo=S.fx.k.size||S.fx.c.size||S.fx.q;
+  return `<div class="fbar">
+   <div class="frow"><input id="fxBusca" placeholder="Buscar task, app, erro ou mensagem" value="${esc(S.fx.q)}" style="flex:1 1 220px"><span class="fcount" id="fxCount"></span>${ativo?'<button class="ghost" data-fx="limpar" style="min-height:34px">Limpar filtros</button>':''}</div>
+   <div class="frow"><span class="lbl">Status</span>${ks.map(([k,n])=>chip('k',k,KL[k],n)).join('')}</div>
+   ${cs.length?`<div class="frow"><span class="lbl">Tipo de erro</span>${cs.map(([c,n])=>chip('c',c,c,n)).join('')}</div>`:''}
+  </div>`;
+}
+function renderList(){
+  const ts=allTasks(),vis=ts.filter(passa);
+  const c=$('#fxCount');if(c)c.textContent=vis.length===ts.length?ts.length+' tasks':vis.length+' de '+ts.length+' tasks';
+  $('#list').innerHTML=vis.length?vis.map(taskHTML).join(''):'<div class="card empty"><h2>Nenhuma task com esses filtros</h2><p class="note">Mude os filtros acima ou clique em “Limpar filtros”.</p></div>';
+}
+document.addEventListener('click',e=>{const b=e.target.closest('[data-fx]');if(!b)return;
+  const tp=b.dataset.fx;if(tp==='limpar'){S.fx={k:new Set(),c:new Set(),q:''}}else{const s=S.fx[tp],v=b.dataset.v;s.has(v)?s.delete(v):s.add(v)}
+  render();if(tp==='c'&&b.closest('.brk'))$('#list').scrollIntoView({behavior:'smooth',block:'start'})});
+document.addEventListener('input',e=>{if(e.target.id==='fxBusca'){S.fx.q=e.target.value;renderList();const lim=document.querySelector('[data-fx=limpar]');if(!lim&&S.fx.q){$('#fbar').innerHTML=fbarHTML(allTasks());const i=$('#fxBusca');i.focus();i.setSelectionRange(i.value.length,i.value.length)}}});
+function errBanner(){return S.erroAuto?`<div class="banner err"><b>A verificação agendada falhou.</b> ${esc(S.erroAuto)}</div>`:''}
+function renderRO(){
+  const d=S.dia,ts=d.tasks.map(t=>({...t,k:kind(t)}));const n={fail:0,notrun:0,skip:0,run:0,ok:0};ts.forEach(t=>n[t.k]++);
+  const bad=n.fail+n.notrun+n.skip,noLog=ts.filter(t=>t.k==='fail'&&!t.log.available).length;
+  const pct=k=>ts.length?n[k]/ts.length*100:0;
+  const dias=S.st.dias||[];
+  $('#ro').innerHTML=`<div class="lbl">${esc(fmtDay(d.date,S.st.hoje))} · verificado às ${esc(fmtT(d.generatedAt).split(' ')[1]||'')}</div>
+   <div class="big${bad?' bad':''}">${bad?bad:'✓'}</div>
+   <div class="verdict">${ts.length?(bad?`${bad} de ${ts.length} tasks precisam de atenção`:`Todas as ${ts.length} tasks rodaram com sucesso`):'Nenhuma task atende aos filtros'}</div>
+   <div class="meter"><i style="width:${pct('fail')}%;background:var(--red)"></i><i style="width:${pct('notrun')+pct('skip')}%;background:var(--amb)"></i><i style="width:${pct('run')}%;background:var(--mute)"></i><i style="width:${pct('ok')}%;background:var(--ink)"></i></div>
+   <div class="counts">${[['fail','Falharam'],['ok','Sucesso'],['notrun','Não rodaram hoje'],['skip','Puladas']].map(([k,l])=>`<div><b${k==='fail'&&n.fail?' style="color:var(--red)"':''}>${n[k]}</b><span>${l}</span></div>`).join('')}
+   <div style="grid-column:1/-1"><b style="font-size:17px">${noLog?noLog+' falha(s) sem log':'Logs de todas as falhas disponíveis'}</b><span>${noLog?'Use “Anexar log” no cartão da task.':'Baixados direto do Qlik.'}</span></div></div>
+   ${brkHTML(ts)}
+   ${errBanner()}
+   <div class="row"><div><label for="daySel">Dia</label><select id="daySel">${dias.map(x=>`<option value="${esc(x)}"${x===S.sel?' selected':''}>${esc(fmtDay(x,S.st.hoje))}</option>`).join('')}</select></div>
+   <button class="ghost" data-act="rel">Abrir relatório</button><button class="ghost" data-act="pasta">Abrir pasta</button></div>`;
+  $('#daySel').onchange=e=>loadDia(e.target.value);
+}
+function brkHTML(ts){
+  const cs=contar(ts.filter(t=>t.k!=='ok'&&t.k!=='run'),catOf);if(!cs.length)return '';
+  const max=cs[0][1];
+  return `<div class="brk"><h3>Erros por tipo</h3>${cs.map(([c,n])=>`<button data-fx="c" data-v="${esc(c)}" class="${S.fx.c.has(c)?'on':''}" title="Filtrar por ${esc(c)}"><span>${esc(c)}</span><b>${n}</b><i style="width:${n/max*100}%"></i></button>`).join('')}</div>`;
+}
+function renderProg(){
+  const p=S.prog,L=p.linhas||[];
+  const cls=l=>/indispon|falhou|erro|atenção/i.test(l)?'bad':/não rodou|pulada/i.test(l)?'warn':'';
+  $('#ro').innerHTML=`<div class="lbl">${p.rodando?'Verificação em andamento':'A verificação não terminou'}</div>
+   <h2 style="font-size:26px;margin:8px 0 2px">${p.rodando?'Consultando o Qlik…':'Algo deu errado'}</h2>
+   <ul class="steps">${L.map((l,i)=>`<li class="${p.rodando&&i===L.length-1?'now':cls(l)}">${esc(l)}</li>`).join('')||'<li class="now">Iniciando…</li>'}</ul>
+   ${p.rodando?'<div class="row"><button class="ghost" data-act="cancel">Cancelar verificação</button></div>':''}
+   ${p.erro?`<div class="banner err"><b>Erro:</b> ${esc(p.erro)}</div><div class="row"><button data-act="retry">Tentar de novo</button><button class="ghost" data-goto="config">Revisar configuração</button></div>`:''}`;
+  const ul=$('#ro .steps');if(ul)ul.scrollTop=ul.scrollHeight;
+}
+function diagHTML(d){
+  if(!d)return '';
+  return `<div class="diag"><h3>${esc(d.categoria)} <small>${d.fonte==='Claude'?'análise do Claude':'diagnóstico por regras'}${d.confianca?' · confiança '+esc(d.confianca):''}</small></h3>
+  <p>${esc(d.causa)}</p>${d.trecho?`<pre>${esc(d.trecho)}</pre>`:''}
+  ${d.solucao&&d.solucao.length?`<p><b>Como resolver</b></p><ol>${d.solucao.map(s=>`<li>${esc(s)}</li>`).join('')}</ol>`:''}
+  ${d.prevencao?`<p><b>Para não repetir:</b> ${esc(d.prevencao)}</p>`:''}</div>`;
+}
+function taskHTML(t){
+  const meta=`${t.tipo&&t.tipo!=='Recarga'?esc(t.tipo)+' · ':''}${esc(t.app||'—')}${t.stream?' · '+esc(t.stream):''} · ${t.startTime?'início '+esc(fmtT(t.startTime)):'sem execução'}${t.duration?' · '+esc(fmtDur(t.duration)):''}`;
+  const head=`<summary><span class="tn">${esc(t.name)}</span><span class="badge">${KL[t.k]}</span><span class="tm">${meta}</span></summary>`;
+  if(t.k==='ok'||t.k==='run')return `<details class="task ${t.k}">${head}<div class="tb"><p class="note" style="margin:0">Status na QMC: ${esc(t.status)}${t.stopTime?' · fim '+esc(fmtT(t.stopTime)):''}</p></div></details>`;
+  let logLine='';
+  if(t.k==='fail'){
+    if(t.log.available)logLine=`<p class="note" style="margin:0">${t.log.source==='anexado manualmente'?'Log anexado manualmente':'Log baixado via '+esc(t.log.source)} · <code>${esc(t.log.file)}</code></p>`;
+    else logLine=`<div class="warn"><b>Log indisponível.</b> ${esc(t.log.error||'Não foi possível baixar o log.')}${/\.$/.test(t.log.error||'')?'':'.'} O diagnóstico usa só as mensagens da QMC; anexe o log se tiver uma cópia.</div>`;
+  }
+  return `<details class="task ${t.k}"${t.k==='fail'?' open':''}>${head}<div class="tb">
+   ${t.details&&t.details.length?`<ul class="msgs">${t.details.slice(-5).map(m=>`<li>${esc(m)}</li>`).join('')}</ul>`:''}
+   ${logLine}${diagHTML(t.diagnostico)}
+   ${t.k!=='ok'&&t.k!=='run'?`<div class="acts"><button class="ghost" data-act="ask" data-id="${esc(t.id)}">Perguntar ao Claude</button>${t.k==='fail'||t.k==='skip'?`<button class="ghost" data-act="attach" data-id="${esc(t.id)}">${t.log.available?'Trocar log':'Anexar log'}</button>`:''}${t.log.available?`<button class="ghost" data-act="view" data-id="${esc(t.id)}">Ver log</button>`:''}</div><div class="lv"></div>`:''}
+  </div></details>`;
+}
+
+/* ---------- ações ---------- */
+let attachId=null;
+document.addEventListener('click',async e=>{
+  const g=e.target.closest('[data-goto]');if(g){show(g.dataset.goto);return}
+  const b=e.target.closest('[data-act]');if(!b)return;
+  const a=b.dataset.act,id=b.dataset.id;
+  if(a==='attach'){attachId=id;$('#fileAttach').value='';$('#fileAttach').click()}
+  else if(a==='view'){const box=b.closest('.tb').querySelector('.lv');if(box.firstChild){box.innerHTML='';b.textContent='Ver log';return}
+    b.disabled=true;try{const r=await api(`/api/log?data=${encodeURIComponent(S.sel)}&id=${encodeURIComponent(id)}`);const pre=document.createElement('pre');pre.className='logview';pre.textContent=r.texto;box.appendChild(pre);b.textContent='Esconder log'}catch(err){toast(err.message)}b.disabled=false}
+  else if(a==='rel')api('/api/abrir?o=relatorio&data='+encodeURIComponent(S.sel),{}).catch(err=>toast(err.message));
+  else if(a==='pasta')api('/api/abrir?o=pasta',{}).catch(err=>toast(err.message));
+  else if(a==='retry')verificar();
+  else if(a==='cancel'){b.disabled=true;b.textContent='Cancelando…';api('/api/cancelar',{}).catch(()=>{})}
+  else if(a==='ask'){b.disabled=true;try{const r=await api(`/api/pergunta?data=${encodeURIComponent(S.sel)}&id=${encodeURIComponent(id)}`);perguntar(r.texto)}catch(err){toast(err.message)}b.disabled=false}
+  else if(a==='askAv'){if(S.avPergunta)perguntar(S.avPergunta)}
+});
+const toB64=async f=>{const u=new Uint8Array(await f.arrayBuffer());let s='';for(let i=0;i<u.length;i+=32768)s+=String.fromCharCode.apply(null,u.subarray(i,i+32768));return btoa(s)};
+$('#fileAttach').addEventListener('change',async e=>{
+  const f=e.target.files[0];if(!f||!attachId)return;
+  toast('Analisando o log anexado…');
+  try{const r=await api('/api/anexar',{data:S.sel,id:attachId,nome:f.name,base64:await toB64(f)});S.dia=r.dia;render();toast('Log anexado e diagnóstico atualizado')}catch(err){toast(err.message)}
+});
+
+/* ---------- perguntar ao Claude (grátis, pelo claude.ai) ---------- */
+async function perguntar(texto){
+  let copiou=false;try{await navigator.clipboard.writeText(texto);copiou=true}catch(e){}
+  const m=document.createElement('div');m.className='modal';m.setAttribute('role','dialog');m.setAttribute('aria-modal','true');
+  m.innerHTML=`<div><h2>${copiou?'Pergunta copiada':'Copie a pergunta'}</h2>
+   <ol><li>${copiou?'A pergunta, com o trecho do log que importa, já está na área de transferência.':'Clique em “Copiar” (ou selecione o texto abaixo e tecle Ctrl+C).'}</li>
+   <li>Clique em <b>Abrir o Claude</b>: o claude.ai abre no seu navegador, numa conversa nova.</li><li>Cole com <b>Ctrl+V</b> e envie. Funciona no plano gratuito.</li></ol>
+   <textarea readonly aria-label="Pergunta para o Claude"></textarea>
+   <div class="acts"><button data-m="abrir">Abrir o Claude</button><button class="ghost" data-m="copiar">Copiar de novo</button><button class="ghost" data-m="fechar">Fechar</button></div></div>`;
+  m.querySelector('textarea').value=texto;document.body.appendChild(m);m.querySelector('[data-m=abrir]').focus();
+  const fechar=()=>{m.remove();document.removeEventListener('keydown',esc_)};const esc_=e=>{if(e.key==='Escape')fechar()};document.addEventListener('keydown',esc_);
+  m.addEventListener('click',async e=>{const b=e.target.closest('[data-m]');if(e.target===m)return fechar();if(!b)return;
+    if(b.dataset.m==='fechar')fechar();
+    else if(b.dataset.m==='abrir'){api('/api/abrir?o=claude',{}).catch(()=>{});}
+    else{const ta=m.querySelector('textarea');try{await navigator.clipboard.writeText(texto);toast('Copiado')}catch(err){ta.focus();ta.select();toast('Tecle Ctrl+C para copiar')}}});
+}
+
+/* ---------- verificação ---------- */
+async function verificar(){
+  if(S.busy)return;S.busy=true;S.erroAuto='';$('#btnGo').disabled=true;show('painel');
+  try{await api('/api/verificar',{})}catch(e){S.prog={rodando:false,linhas:[],erro:e.message};render();S.busy=false;$('#btnGo').disabled=false;return}
+  S.prog={rodando:true,linhas:[]};$('#board').classList.remove('hidden');render();
+  const tick=async()=>{
+    try{S.prog=await api('/api/progresso')}catch(e){}
+    if(S.prog.rodando){renderProg();setTimeout(tick,500);return}
+    S.busy=false;$('#btnGo').disabled=false;
+    if(!S.prog.erro){const d=S.prog.data;S.prog=null;S.sel=d;await loadEstado();toast('Verificação concluída')}else render();
+  };
+  tick();
+}
+$('#btnGo').onclick=verificar;
+
+/* ---------- anexar / avulso ---------- */
+function fillTaskSel(){
+  const s=$('#selTask');const ts=S.dia?S.dia.tasks.filter(t=>['fail','skip','notrun'].includes(kind(t))):[];
+  s.innerHTML='<option value="">Nenhuma task: análise avulsa</option>'+ts.map(t=>`<option value="${esc(t.id)}">${esc(t.name)} (${esc(KL[kind(t)])}${kind(t)==='fail'&&!t.log.available?', sem log':''})</option>`).join('');
+}
+let avFile=null;
+function setFile(f){avFile=f;$('#arqNome').textContent='Arquivo: '+f.name;$('#paste').value='';$('#paste').placeholder='Arquivo '+f.name+' pronto para analisar'}
+$('#btnPick').onclick=()=>$('#filePick').click();
+$('#filePick').addEventListener('change',e=>{if(e.target.files[0])setFile(e.target.files[0])});
+const drop=$('#drop');
+drop.addEventListener('dragover',e=>{e.preventDefault();drop.classList.add('on')});
+drop.addEventListener('dragleave',()=>drop.classList.remove('on'));
+drop.addEventListener('drop',e=>{e.preventDefault();drop.classList.remove('on');if(e.dataTransfer.files[0])setFile(e.dataTransfer.files[0])});
+document.addEventListener('dragover',e=>e.preventDefault());document.addEventListener('drop',e=>e.preventDefault());
+$('#paste').addEventListener('input',()=>{avFile=null;$('#arqNome').textContent=''});
+$('#btnAnalisar').onclick=async()=>{
+  const id=$('#selTask').value,txt=$('#paste').value;
+  if(!avFile&&!txt.trim()){toast('Anexe um arquivo ou cole o log');return}
+  const b=$('#btnAnalisar');b.disabled=true;$('#avOut').innerHTML='<p class="note" style="margin:0">Analisando…</p>';
+  try{
+    const r=await api('/api/anexar',{data:S.sel||'',id,nome:avFile?avFile.name:(S.arquivo?S.arquivo.nome:'log colado'),base64:avFile?await toB64(avFile):'',texto:avFile?'':txt});
+    S.avPergunta=r.pergunta||'';
+    $('#avOut').innerHTML=diagHTML(r.diag)+(S.avPergunta?'<div class="acts" style="margin-top:12px"><button class="ghost" data-act="askAv">Perguntar ao Claude</button></div>':'')+(r.dia?'<div class="banner ok"><b>Painel atualizado.</b> O log ficou anexado à task e o diagnóstico foi refeito.</div><div class="row"><button data-goto="painel">Ver no painel</button></div>':'');
+    if(r.dia){S.dia=r.dia;render()}
+  }catch(e){$('#avOut').innerHTML=`<div class="banner err" style="margin:0"><b>Não foi possível analisar.</b> ${esc(e.message)}</div>`}
+  b.disabled=false;
+};
+
+/* ---------- configuração ---------- */
+$('#btnCfg').onclick=async()=>{const c=S.st.config||{};try{await api('/api/config',{servidor:$('#cServ').value,pasta:$('#cPasta').value,timeoutLog:+$('#cTimeout').value||60,tag:c.tag||'',filtro:c.filtro||F});toast('Conexão salva');await loadEstado();if(S.st.usuario&&!CAT)loadCat()}catch(e){toast(e.message)}};
+$('#btnCred').onclick=async()=>{try{await api('/api/credencial',{User:$('#cUser').value,Pass:$('#cPass').value,ApiKey:$('#cKey').value});$('#cPass').value='';$('#cKey').value='';toast('Usuário salvo');await loadEstado();if(S.st.config&&!CAT)loadCat()}catch(e){toast(e.message)}};
+$('#btnRemKey').onclick=async()=>{try{await api('/api/credencial',{User:$('#cUser').value,Pass:'',ApiKey:'',RemoverChave:true});toast('Chave removida');await loadEstado()}catch(e){toast(e.message)}};
+$('#btnTestar').onclick=async()=>{const b=$('#btnTestar');b.disabled=true;$('#testOut').innerHTML='<p class="note">Testando…</p>';
+  try{const r=await api('/api/testar',{});$('#testOut').innerHTML=`<div class="banner ok"><b>Conectado</b> (${esc(r.modo)}). ${r.tasks} task(s) com a tag.</div>`}catch(e){$('#testOut').innerHTML=`<div class="banner err"><b>Falhou.</b> ${esc(e.message)}</div>`}b.disabled=false};
+function renderAgenda(a){
+  $('#agStatus').innerHTML=a.existe?`<span class="pill on">Agendado todo dia às ${esc(a.hora)}</span> <span class="note">${a.proxima?'Próxima: '+esc(a.proxima):''}${a.ultima?' · última: '+esc(a.ultima):''}</span>${a.outroLocal?'<div class="banner err"><b>Atenção:</b> o agendamento aponta para outra cópia do programa. Clique em Agendar para corrigir.</div>':''}`:'<span class="pill">Não agendado</span>';
+  if(a.existe&&a.hora)$('#cHora').value=a.hora;
+  $('#btnDesagendar').classList.toggle('hidden',!a.existe);
+}
+async function loadAgenda(){try{renderAgenda(await api('/api/agenda'))}catch(e){$('#agStatus').innerHTML='<span class="pill">Configure a conexão primeiro</span>'}}
+$('#btnAgendar').onclick=async()=>{try{renderAgenda(await api('/api/agendar',{Hora:$('#cHora').value}));toast('Verificação diária agendada')}catch(e){toast(e.message)}};
+$('#btnDesagendar').onclick=async()=>{try{renderAgenda(await api('/api/desagendar',{}));toast('Agendamento removido')}catch(e){toast(e.message)}};
+
+
+/* ---------- seleção de tasks ---------- */
+const F0=()=>({modo:'filtros',ids:[],tipos:['reload'],tags:[],tagsTodas:false,nome:'',nomeModo:'contem',excluir:'',app:'',stream:'',dono:'',habilitada:'',status:[],props:[],modificadaPor:''});
+let F=F0(),CAT=null,prevT=0;
+const STN={FinishedSuccess:'Sucesso',FinishedFail:'Falha',Aborted:'Abortada',Skipped:'Pulada',NeverStarted:'Nunca executou',Started:'Em execução',Queued:'Na fila',Triggered:'Disparada',Error:'Erro',Reset:'Reiniciada',Retry:'Nova tentativa',AbortInitiated:'Abortando',Aborting:'Abortando'};
+function loadF(){const f=S.st&&S.st.config&&S.st.config.filtro;F=Object.assign(F0(),f?JSON.parse(JSON.stringify(f)):{});for(const k of ['ids','tags','status','props'])F[k]=F[k]||[];if(!F.tipos||!F.tipos.length)F.tipos=['reload'];if(!F.nomeModo)F.nomeModo='contem';paintF()}
+function paintF(){
+  for(const b of document.querySelectorAll('.seg button'))b.setAttribute('aria-pressed',b.dataset.m===F.modo);
+  $('#fPanel').classList.toggle('hidden',F.modo!=='filtros');$('#sPanel').classList.toggle('hidden',F.modo!=='selecao');
+  for(const c of document.querySelectorAll('#fTipos input'))c.checked=F.tipos.includes(c.value);
+  for(const c of document.querySelectorAll('#fStatus input'))c.checked=F.status.includes(c.value);
+  for(const r of document.querySelectorAll('input[name=ftm]'))r.checked=(r.value==='1')===!!F.tagsTodas;
+  $('#fNomeModo').value=F.nomeModo;$('#fNome').value=F.nome;$('#fExcl').value=F.excluir;$('#fApp').value=F.app;$('#fStream').value=F.stream;$('#fDono').value=F.dono;$('#fMod').value=F.modificadaPor;$('#fHab').value=F.habilitada;
+  paintTags();paintProps();preview();
+}
+function paintTags(){$('#fTags').innerHTML=F.tags.map((t,i)=>`<span class="chip">${esc(t)}<button data-rt="${i}" aria-label="Remover tag ${esc(t)}">×</button></span>`).join('')}
+function paintProps(){
+  $('#fProps').innerHTML=F.props.map((p,i)=>`<div class="prow"><input data-pn="${i}" list="dlProps" placeholder="Propriedade" value="${esc(p.nome)}"><input data-pv="${i}" list="dlV${i}" placeholder="Valor (vazio = qualquer)" value="${esc(p.valor)}"><button class="ghost" data-rp="${i}" aria-label="Remover">×</button></div>`).join('');
+  $('#dlVals').innerHTML=F.props.map((p,i)=>{const d=CAT&&CAT.props.find(x=>x.nome.toLowerCase()===String(p.nome).toLowerCase());return `<datalist id="dlV${i}">${d&&d.valores?d.valores.map(v=>`<option value="${esc(v)}">`).join(''):''}</datalist>`}).join('');
+}
+function readF(){
+  F.tipos=[...document.querySelectorAll('#fTipos input:checked')].map(c=>c.value);if(!F.tipos.length)F.tipos=['reload'];
+  F.status=[...document.querySelectorAll('#fStatus input:checked')].map(c=>c.value);
+  F.tagsTodas=document.querySelector('input[name=ftm]:checked').value==='1';
+  F.nomeModo=$('#fNomeModo').value;F.nome=$('#fNome').value;F.excluir=$('#fExcl').value;F.app=$('#fApp').value;F.stream=$('#fStream').value;F.dono=$('#fDono').value;F.modificadaPor=$('#fMod').value;F.habilitada=$('#fHab').value;
+}
+function dirty(){S.fDirty=true;$('#selMsg').textContent='Alterações não salvas';clearTimeout(prevT);prevT=setTimeout(preview,350)}
+$('#fPanel').addEventListener('input',e=>{if(e.target.id==='fTagIn')return;if(e.target.dataset.pn!==undefined){F.props[+e.target.dataset.pn].nome=e.target.value;paintVals();}else if(e.target.dataset.pv!==undefined)F.props[+e.target.dataset.pv].valor=e.target.value;else readF();dirty()});
+$('#fPanel').addEventListener('change',e=>{if(e.target.matches('input[type=checkbox],input[type=radio],select')){readF();dirty()}});
+function paintVals(){const keep=document.activeElement&&document.activeElement.dataset.pn;$('#dlVals').innerHTML=F.props.map((p,i)=>{const d=CAT&&CAT.props.find(x=>x.nome.toLowerCase()===String(p.nome).toLowerCase());return `<datalist id="dlV${i}">${d&&d.valores?d.valores.map(v=>`<option value="${esc(v)}">`).join(''):''}</datalist>`}).join('')}
+function addTag(){const v=$('#fTagIn').value.trim();if(v&&!F.tags.some(t=>t.toLowerCase()===v.toLowerCase())){F.tags.push(v);paintTags();dirty()}$('#fTagIn').value=''}
+$('#fTagAdd').onclick=addTag;$('#fTagIn').addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();addTag()}});
+$('#fTagIn').addEventListener('change',()=>{if(CAT&&CAT.tags.includes($('#fTagIn').value.trim()))addTag()});
+$('#fPropAdd').onclick=()=>{F.props.push({nome:'',valor:''});paintProps();const r=$(`[data-pn="${F.props.length-1}"]`);if(r)r.focus()};
+$('#fLimpar').onclick=()=>{const ids=F.ids;F=F0();F.ids=ids;paintF();dirty()};
+$('#selCard').addEventListener('click',e=>{
+  const rt=e.target.closest('[data-rt]');if(rt){F.tags.splice(+rt.dataset.rt,1);paintTags();dirty();return}
+  const rp=e.target.closest('[data-rp]');if(rp){F.props.splice(+rp.dataset.rp,1);paintProps();dirty();return}
+  const m=e.target.closest('.seg button');if(m){F.modo=m.dataset.m;paintF();dirty();return}
+});
+$('#sBusca').addEventListener('input',()=>preview());
+const visiveis=()=>{const q=$('#sBusca').value.trim().toLowerCase();return CAT?CAT.tasks.filter(t=>!q||[t.nome,t.app,t.stream,(t.tags||[]).join(' ')].join(' ').toLowerCase().includes(q)):[]};
+$('#sTodas').onclick=()=>{for(const t of visiveis())if(!F.ids.includes(t.id))F.ids.push(t.id);preview();dirty()};
+$('#sNenhuma').onclick=()=>{const v=new Set(visiveis().map(t=>t.id));F.ids=F.ids.filter(i=>!v.has(i));preview();dirty()};
+$('#fPrev').addEventListener('change',e=>{const c=e.target.closest('[data-sid]');if(!c)return;const id=c.dataset.sid;if(c.checked){if(!F.ids.includes(id))F.ids.push(id)}else F.ids=F.ids.filter(x=>x!==id);$('#sCount').textContent=F.ids.length;$('#fDesc').textContent='Monitorando: '+F.ids.length+' task(s) escolhida(s)';dirty()});
+function rowsHTML(list,sel){
+  if(!list.length)return '<p class="note" style="padding:12px;margin:0">Nenhuma task.</p>';
+  return `<table class="tbl"><thead><tr>${sel?'<th></th>':''}<th>Task</th><th>Tipo</th><th>App / recurso</th><th>Stream</th><th>Tags</th><th>Última execução</th></tr></thead><tbody>${list.map(t=>`<tr class="${t.habilitada?'':'off'}">${sel?`<td><input type="checkbox" data-sid="${esc(t.id)}" aria-label="Monitorar ${esc(t.nome)}"${F.ids.includes(t.id)?' checked':''}></td>`:''}<td>${esc(t.nome)}${t.habilitada?'':' <span class="note">(desabilitada)</span>'}</td><td>${esc(t.tipo)}</td><td>${esc(t.app)}</td><td>${esc(t.stream)}</td><td>${esc((t.tags||[]).join(', '))}</td><td>${esc(STN[t.status]||t.status)}</td></tr>`).join('')}</tbody></table>`;
+}
+async function preview(){
+  const box=$('#fPrev');
+  if(!CAT){box.innerHTML=`<div class="banner ${S.catErr?'err':'ok'}" style="background:var(--bg)">${S.catErr?'<b>Não consegui carregar as tasks.</b> '+esc(S.catErr):'Clique em “Carregar tasks do Qlik” para ver quais tasks entram na seleção e preencher as listas de tags, streams e propriedades.'}</div>`;
+    $('#fDesc').textContent=F.modo==='selecao'?F.ids.length+' task(s) escolhida(s)':'';return}
+  if(F.modo==='selecao'){const v=visiveis();box.innerHTML=`<div class="prevhead"><b><span id="sCount">${F.ids.length}</span> escolhida(s)</b><span class="note">${v.length} de ${CAT.tasks.length} tasks na lista</span></div><div class="tblwrap">${rowsHTML(v,true)}</div>`;$('#fDesc').textContent='Monitorando: '+F.ids.length+' task(s) escolhida(s)';return}
+  try{const r=await api('/api/previa',F);const set=new Set(r.ids);const list=CAT.tasks.filter(t=>set.has(t.id));
+    $('#fDesc').textContent='Monitorando: '+r.descricao;
+    box.innerHTML=`<div class="prevhead"><b>${list.length} task(s) entram na verificação</b><span class="note">de ${CAT.tasks.length} no Qlik</span></div><div class="tblwrap">${rowsHTML(list,false)}</div>`;
+  }catch(e){box.innerHTML=`<div class="banner err"><b>Filtro inválido.</b> ${esc(e.message)}</div>`}
+}
+async function loadCat(){
+  const b=$('#btnCat');b.disabled=true;b.textContent='Carregando…';S.catErr='';
+  try{CAT=await api('/api/catalogo',{});
+    $('#dlTags').innerHTML=CAT.tags.map(t=>`<option value="${esc(t)}">`).join('');
+    $('#dlStreams').innerHTML=CAT.streams.map(t=>`<option value="${esc(t)}">`).join('');
+    $('#dlProps').innerHTML=CAT.props.map(p=>`<option value="${esc(p.nome)}">`).join('');
+    $('#dlApps').innerHTML=[...new Set(CAT.tasks.map(t=>t.app).filter(Boolean))].sort().map(t=>`<option value="${esc(t)}">`).join('');
+    paintProps();
+  }catch(e){CAT=null;S.catErr=e.message}
+  b.disabled=false;b.textContent=CAT?'Recarregar tasks do Qlik':'Carregar tasks do Qlik';preview();
+}
+$('#btnCat').onclick=loadCat;
+$('#btnSel').onclick=async()=>{
+  const c=S.st.config;if(!c){toast('Salve a conexão primeiro');return}
+  if(F.modo==='filtros')readF();
+  try{await api('/api/config',{servidor:c.servidor,pasta:c.pasta,tag:c.tag||'',filtro:F});S.fDirty=false;$('#selMsg').textContent='';toast('Seleção salva');await loadEstado()}catch(e){toast(e.message)}
+};
+
+/* ---------- vida da janela ---------- */
+setInterval(()=>api('/api/ping',{}).catch(()=>{}),15000);
+addEventListener('pagehide',()=>{try{fetch('/api/fechar',{method:'POST',keepalive:true,headers:{'X-Token':T}})}catch(e){}});
+
+loadEstado().then(()=>{const h=location.hash.slice(1);if(['avulso','config'].includes(h)){show(h);return}if(!S.st.config||!S.st.usuario){if(!S.st.arquivo)show(S.st.config?'config':'painel')}}).catch(e=>{$('#sub').textContent='Erro: '+e.message});
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,14 @@
+# gerados pelo programa
+qlik-monitor-*.json
+relatorio-*.html
+analise-*.html
+erros.log
+erro-programa.log
+logs/
+credencial*
+config.json
+# builds
+*.exe
+*.zip
+__pycache__/
+*.pyc
