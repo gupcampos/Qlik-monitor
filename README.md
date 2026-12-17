@@ -19,8 +19,7 @@ Roda na sua máquina, com o seu usuário da QMC. Não instala nada no servidor d
   - sem chave, o botão **Perguntar ao Claude** copia uma pergunta pronta, com o trecho do log que importa, para colar no claude.ai (funciona no plano gratuito).
 - **Painel do dia** com filtros por status e por tipo de erro, gráfico de "Erros por tipo" e histórico por dia.
 - **Relatório HTML** do dia, com os mesmos filtros, e um **JSON** com todos os dados.
-- **App dentro do Qlik Sense:** a mesma verificação como um app do Qlik Sense Enterprise ([`qlik/MonitorCargasQlik.qvs`](qlik/MonitorCargasQlik.qvs)). Ele consulta o QRS, lê os logs na pasta ArchivedLogs e não depende de nenhum computador. Guia em [`docs/APP_QLIK.md`](docs/APP_QLIK.md).
-- **Envio diário por e-mail pelo Qlik NPrinting:** o monitor grava tabelas CSV numa pasta compartilhada, um app do Qlik Sense carrega essas tabelas ([`qlik/MonitorCargas.qvs`](qlik/MonitorCargas.qvs)) e o NPrinting manda o relatório no corpo do e-mail. Passo a passo em [`docs/NPRINTING.md`](docs/NPRINTING.md).
+- **Exportação em CSV:** a cada verificação, grava tabelas (execuções, tasks e soluções) numa pasta compartilhada, para usar em outras ferramentas.
 - **E-mail pelo próprio app:** depois da verificação agendada, manda o relatório por SMTP, com as tasks com problema no corpo do e-mail e o relatório completo em anexo. Dá para enviar só quando houver problema ou todo dia, e ele avisa quando a verificação não conseguir rodar.
 - **Atualização automática:** ao abrir, confere a release mais nova no GitHub e atualiza com um clique, guardando a versão anterior.
 - **Agendamento** diário no Agendador de Tarefas do Windows. A janela só abre sozinha quando alguma task precisa de atenção.
@@ -52,8 +51,7 @@ Configuração e senha ficam em `%APPDATA%\QlikMonitor`. Relatórios, JSON e log
 | --- | --- |
 | `python/` | `qlik_monitor.pyw`, o programa pronto (arquivo único), `qlik_monitor_src.py`, o código-fonte, e o atalho `.bat` |
 | `ui/` | `ui.html`, a interface da janela, usada pela versão Python e pela versão Go |
-| `qlik/` | `MonitorCargasQlik.qvs`, o app de monitoramento que roda dentro do Qlik Sense, e `MonitorCargas.qvs`, o app que lê os CSVs do monitor em Python |
-| `docs/` | `APP_QLIK.md`, o guia do app dentro do Qlik, `NPRINTING.md`, o guia do envio por e-mail, e os prints |
+| `docs/` | prints das telas |
 | `tools/` | `build.py` gera o `qlik_monitor.pyw` juntando o código e a interface; os outros scripts são usados na release |
 | `.github/workflows/release.yml` | compila o `.exe` e publica a release a cada tag `vX.Y.Z` |
 | `CHANGELOG.md` | histórico de versões, que vira as notas de cada release |

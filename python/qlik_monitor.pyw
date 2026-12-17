@@ -1123,7 +1123,7 @@ def salvar_dia(cfg, dia):
     try:
         feitos = exportar_qlik(cfg)
         if cfg.get("pastaQlik") and cfg["pastaQlik"].strip() in feitos:
-            say("Dados para o Qlik/NPrinting atualizados em %s." % cfg["pastaQlik"].strip())
+            say("Tabelas CSV atualizadas em %s." % cfg["pastaQlik"].strip())
     except Erro:
         pass  # já registrado; a verificação continua valendo
     return rel
@@ -1133,7 +1133,7 @@ DATA_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
 # ======================================================================
-# Exportação para o Qlik Sense / NPrinting (tabelas CSV)
+# Exportação das tabelas em CSV
 # ======================================================================
 
 DIAS_EXPORTADOS = 120
@@ -1195,7 +1195,7 @@ def _gravar_csv(pasta, nome, cols, linhas):
 
 
 def exportar_qlik(cfg):
-    """Grava as tabelas para o Qlik Sense na pasta dos relatórios e, se configurada, na pasta compartilhada."""
+    """Grava as tabelas CSV na pasta dos relatórios e, se configurada, na pasta de exportação."""
     execs, tasks, sols = linhas_exportacao(cfg)
     destinos = [cfg["pasta"]]
     if (cfg.get("pastaQlik") or "").strip():
@@ -2054,9 +2054,9 @@ fieldset{border:0;padding:0;margin:0 0 12px}legend{font-size:13px;color:var(--mu
         <div class="field"><label for="cTimeout">Tempo máximo para baixar cada log (segundos)</label><input id="cTimeout" type="number" min="10" max="900" step="5" value="60"></div>
       </div>
       <p class="note" style="margin:0 0 12px">Se o download passar desse tempo, ele é cancelado e a task fica como “Log indisponível”; dá para anexar o log depois.</p>
-      <div class="field"><label for="cPastaQlik">Pasta compartilhada para o Qlik Sense / NPrinting (opcional)</label><input id="cPastaQlik" placeholder="\\servidor\QlikMonitor" autocomplete="off"></div>
-      <p class="note" style="margin:0 0 12px">A cada verificação, o monitor grava ali três tabelas CSV (execuções, tasks e soluções) para um app do Qlik Sense, que o NPrinting usa para mandar o relatório por e-mail. O servidor do Qlik precisa conseguir ler essa pasta.</p>
-      <div class="acts"><button id="btnCfg">Salvar conexão</button><button class="ghost" id="btnExport">Exportar dados para o Qlik agora</button></div>
+      <div class="field"><label for="cPastaQlik">Pasta para exportar os dados em CSV (opcional)</label><input id="cPastaQlik" placeholder="\\servidor\QlikMonitor" autocomplete="off"></div>
+      <p class="note" style="margin:0 0 12px">A cada verificação, o monitor grava ali três tabelas CSV (execuções, tasks e soluções) com o histórico dos últimos 120 dias, para usar em outras ferramentas. Pode ser uma pasta de rede.</p>
+      <div class="acts"><button id="btnCfg">Salvar conexão</button><button class="ghost" id="btnExport">Exportar CSV agora</button></div>
     </section>
     <section class="card">
       <h2>Usuário do Qlik</h2>

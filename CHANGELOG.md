@@ -2,6 +2,7 @@
 
 ## 3.5.2
 
+- A exportação em CSV fica com textos genéricos na tela (a pasta pode ser usada por qualquer ferramenta).
 - **Mensagem certa quando o servidor de e-mail recusa a senha.** O Gmail fecha a conexão logo depois de recusar a senha, e o app mostrava só "encerrou a conexão na etapa de login". Agora aparece a resposta do servidor, por exemplo "Username and Password not accepted". No caso do Gmail/Google Workspace, a mensagem lembra de usar uma senha de app.
 
 ## 3.5.1
@@ -19,8 +20,7 @@
 
 ## 3.4
 
-- Exportação de tabelas CSV para uma pasta compartilhada, para alimentar um app do Qlik Sense e o NPrinting.
-- App "Monitor de cargas" que roda dentro do Qlik Sense (`qlik/MonitorCargasQlik.qvs`).
+- Exportação de tabelas CSV (execuções, tasks e soluções) para uma pasta compartilhada.
 
 ## 3.3
 
