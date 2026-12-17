@@ -123,6 +123,11 @@ class SMTPHandler(socketserver.StreamRequestHandler):
                 return
             cmd = linha.split(" ")[0].upper()
             if cmd in ("EHLO", "HELO"):
+                arg = linha.split(" ", 1)[1] if " " in linha else ""
+                import re as _re
+                if not _re.match(r"^[A-Za-z0-9.-]+$", arg):  # como o Gmail: EHLO inválido => 501 e fecha
+                    self.w("501 5.5.4 HELO/EHLO argument invalid, closing connection.")
+                    return
                 self.w("250-teste")
                 self.w("250-AUTH PLAIN LOGIN")
                 self.w("250 8BITMIME")
@@ -211,6 +216,22 @@ def _():
         except qm.Erro as e:
             assert "não consegui enviar" in str(e)
     finally:
+        srv.shutdown()
+
+
+@caso("e-mail: nome do computador estranho não derruba o envio (EHLO)")
+def _():
+    srv = SMTPTeste(("127.0.0.1", 0), SMTPHandler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    orig = qm.socket.gethostname
+    try:
+        qm.salvar_cred({"user": "EMPRESA\\joao", "pass": "x", "smtpPass": "segredo"})
+        for nome in ("2804:14c:210:27f8::9dcd", "PC_do_João", "", "NOTEBOOK-GUSTAVO.lan"):
+            qm.socket.gethostname = lambda n=nome: n
+            assert all(c.isalnum() or c in ".-" for c in qm.nome_ehlo()) and qm.nome_ehlo()
+            qm.email_teste(cfg_email(srv.server_address[1]))
+    finally:
+        qm.socket.gethostname = orig
         srv.shutdown()
 
 
