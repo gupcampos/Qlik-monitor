@@ -12,7 +12,13 @@ Linha de comando:  pythonw qlik_monitor.pyw [--auto] [arquivo.log]
 """
 
 import base64
+import csv
+import io
+import shutil
 import binascii
+import email.utils
+import smtplib
+from email.message import EmailMessage
 import ctypes
 import glob
 import hashlib
@@ -38,7 +44,9 @@ import webbrowser
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSAO = "3.3 (Python)"
+VERSAO = "3.5.0"
+REPO_GITHUB = "gupcampos/Qlik-monitor"
+CONGELADO = bool(getattr(sys, "frozen", False))  # True quando roda como QlikMonitor.exe
 WINDOWS = os.name == "nt"
 
 # ======================================================================
@@ -172,6 +180,9 @@ def carregar_config():
     c.setdefault("pasta", r"C:\QlikMonitor")
     c["timeoutLog"] = timeout_valido(c.get("timeoutLog"))
     c["pasta"] = c["pasta"] or r"C:\QlikMonitor"
+    c["pastaQlik"] = (c.get("pastaQlik") or "").strip()
+    c["email"] = normalizar_email(c.get("email"))
+    c["atualizacao"] = normalizar_atualizacao(c.get("atualizacao"))
     normalizar_filtro(c)
     return c
 
@@ -204,9 +215,18 @@ def salvar_config(c):
         os.makedirs(c["pasta"], exist_ok=True)
     except OSError as e:
         raise Erro("não consegui criar a pasta %s: %s" % (c["pasta"], e))
+    anterior = carregar_config() or {}
     if c.get("timeoutLog") in (None, ""):
-        c["timeoutLog"] = (carregar_config() or {}).get("timeoutLog", 60)
-    out = {"servidor": c["servidor"], "pasta": c["pasta"], "filtro": f, "timeoutLog": timeout_valido(c.get("timeoutLog"))}
+        c["timeoutLog"] = anterior.get("timeoutLog", 60)
+    if c.get("pastaQlik") is None:
+        c["pastaQlik"] = anterior.get("pastaQlik", "")
+    if c.get("email") is None:
+        c["email"] = anterior.get("email")
+    if c.get("atualizacao") is None:
+        c["atualizacao"] = anterior.get("atualizacao")
+    out = {"servidor": c["servidor"], "pasta": c["pasta"], "filtro": f, "timeoutLog": timeout_valido(c.get("timeoutLog")),
+           "pastaQlik": (c.get("pastaQlik") or "").strip(), "email": normalizar_email(c.get("email")),
+           "atualizacao": normalizar_atualizacao(c.get("atualizacao"))}
     if c["tag"]:
         out["tag"] = c["tag"]
     with open(os.path.join(pasta_config(), "config.json"), "w", encoding="utf-8") as fh:
@@ -228,7 +248,8 @@ def carregar_cred():
 
 
 def salvar_cred(c):
-    dados = json.dumps({"user": c["user"], "pass": c["pass"], "apiKey": c.get("apiKey", "")}).encode("utf-8")
+    dados = json.dumps({"user": c["user"], "pass": c["pass"], "apiKey": c.get("apiKey", ""),
+                        "smtpPass": c.get("smtpPass", "")}).encode("utf-8")
     with open(arquivo_cred(), "wb") as fh:
         fh.write(proteger(dados))
 
@@ -1099,10 +1120,101 @@ def salvar_dia(cfg, dia):
     rel = os.path.join(cfg["pasta"], "relatorio-%s.html" % dia["date"])
     with open(rel, "w", encoding="utf-8") as fh:
         fh.write(relatorio_dia(dia))
+    try:
+        feitos = exportar_qlik(cfg)
+        if cfg.get("pastaQlik") and cfg["pastaQlik"].strip() in feitos:
+            say("Dados para o Qlik/NPrinting atualizados em %s." % cfg["pastaQlik"].strip())
+    except Erro:
+        pass  # já registrado; a verificação continua valendo
     return rel
 
 
 DATA_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+# ======================================================================
+# Exportação para o Qlik Sense / NPrinting (tabelas CSV)
+# ======================================================================
+
+DIAS_EXPORTADOS = 120
+SITUACAO = {"fail": "Falhou", "notrun": "Não rodou hoje", "skip": "Pulada", "run": "Em execução", "ok": "Sucesso"}
+COLS_EXEC = ["Data", "VerificadoEm", "Servidor", "Selecao", "TotalTasks", "Problemas", "Falhas", "NaoRodaram", "Puladas", "FalhasSemLog"]
+COLS_TASKS = ["Data", "TaskId", "Task", "Tipo", "App", "Stream", "Habilitada", "StatusCodigo", "StatusQMC", "Situacao",
+              "Inicio", "Fim", "DuracaoSeg", "RodouHoje", "LogDisponivel", "OrigemLog", "MotivoSemLog", "ArquivoLog",
+              "TipoErro", "Causa", "LinhaErro", "Prevencao", "Confianca", "FonteDiagnostico", "MensagensQMC"]
+COLS_SOL = ["Data", "TaskId", "Passo", "Solucao"]
+
+
+def _ts_local(s):
+    d = ler_data(s)
+    return d.strftime("%Y-%m-%d %H:%M:%S") if d else ""
+
+
+def _texto_csv(v):
+    return re.sub(r"[\r\n\t]+", " ", str(v if v is not None else "")).strip()
+
+
+def linhas_exportacao(cfg):
+    execs, tasks, sols = [], [], []
+    for data in sorted(listar_dias(cfg))[-DIAS_EXPORTADOS:]:
+        try:
+            dia = carregar_dia(cfg, data)
+        except Erro:
+            continue
+        ts = dia.get("tasks") or []
+        k = [tipo_task(t) for t in ts]
+        execs.append([data, _ts_local(dia.get("generatedAt")), dia.get("server", ""), dia.get("tag", ""), len(ts),
+                      sum(1 for x in k if x in ("fail", "notrun", "skip")), k.count("fail"), k.count("notrun"), k.count("skip"),
+                      sum(1 for t, x in zip(ts, k) if x == "fail" and not (t.get("log") or {}).get("available"))])
+        for t, x in zip(ts, k):
+            lg = t.get("log") or {}
+            d = t.get("diagnostico") or {}
+            tasks.append([data, t.get("id", ""), t.get("name", ""), t.get("tipo") or "Recarga", t.get("app", ""), t.get("stream", ""),
+                          "Sim" if t.get("enabled") else "Não", t.get("statusCode", ""), t.get("status", ""), SITUACAO[x],
+                          _ts_local(t.get("startTime")), _ts_local(t.get("stopTime")), int((t.get("duration") or 0) / 1000),
+                          "Sim" if t.get("ranToday") else "Não", ("Sim" if lg.get("available") else "Não") if x == "fail" else "",
+                          lg.get("source", "") if lg.get("available") else "", "" if lg.get("available") or x != "fail" else lg.get("error", "Não foi possível baixar o log"),
+                          lg.get("file", ""), d.get("categoria", ""), d.get("causa", ""), d.get("trecho", ""), d.get("prevencao", ""),
+                          d.get("confianca", ""), {"Claude": "Claude", "regras": "Regras"}.get(d.get("fonte"), ""), " | ".join(t.get("details") or [])])
+            for i, passo in enumerate(d.get("solucao") or [], 1):
+                sols.append([data, t.get("id", ""), i, passo])
+    return execs, tasks, sols
+
+
+def _gravar_csv(pasta, nome, cols, linhas):
+    buf = io.StringIO()
+    w = csv.writer(buf, delimiter=";", quoting=csv.QUOTE_ALL, lineterminator="\r\n")
+    w.writerow(cols)
+    for l in linhas:
+        w.writerow([_texto_csv(v) for v in l])
+    destino = os.path.join(pasta, nome)
+    tmp = destino + ".tmp"
+    with open(tmp, "w", encoding="utf-8-sig", newline="") as fh:
+        fh.write(buf.getvalue())
+    os.replace(tmp, destino)  # troca de uma vez: o Qlik nunca lê um arquivo pela metade
+
+
+def exportar_qlik(cfg):
+    """Grava as tabelas para o Qlik Sense na pasta dos relatórios e, se configurada, na pasta compartilhada."""
+    execs, tasks, sols = linhas_exportacao(cfg)
+    destinos = [cfg["pasta"]]
+    if (cfg.get("pastaQlik") or "").strip():
+        destinos.append(cfg["pastaQlik"].strip())
+    feitos = []
+    for pasta in destinos:
+        try:
+            os.makedirs(pasta, exist_ok=True)
+            _gravar_csv(pasta, "qlik-monitor-execucoes.csv", COLS_EXEC, execs)
+            _gravar_csv(pasta, "qlik-monitor-tasks.csv", COLS_TASKS, tasks)
+            _gravar_csv(pasta, "qlik-monitor-solucoes.csv", COLS_SOL, sols)
+            feitos.append(pasta)
+        except OSError as e:
+            msg = "Não consegui gravar os dados para o Qlik em %s: %s" % (pasta, e)
+            say(msg)
+            registrar_erro(cfg["pasta"], msg)
+            if pasta != cfg["pasta"]:
+                raise Erro(msg)
+    return feitos
 
 
 def listar_dias(cfg):
@@ -1321,6 +1433,8 @@ NOME_AGENDA = "Qlik Monitor"
 
 
 def _comando_auto():
+    if CONGELADO:
+        return os.path.abspath(sys.executable), None
     pyw = sys.executable
     if WINDOWS and os.path.basename(pyw).lower() == "python.exe":
         alt = os.path.join(os.path.dirname(pyw), "pythonw.exe")
@@ -1331,7 +1445,7 @@ def _comando_auto():
 
 def criar_agenda(hora):
     pyw, script = _comando_auto()
-    tr = '"%s" "%s" --auto' % (pyw, script)
+    tr = ('"%s" "%s" --auto' % (pyw, script)) if script else ('"%s" --auto' % pyw)
     r = oculto(["schtasks", "/Create", "/F", "/TN", NOME_AGENDA, "/SC", "DAILY", "/ST", hora, "/TR", tr])
     if r.returncode != 0:
         raise Erro("não consegui criar o agendamento: %s" % (r.stdout + r.stderr).strip())
@@ -1361,9 +1475,332 @@ def consultar_agenda(nome=NOME_AGENDA):
     except ValueError:
         return {"existe": False}
     if "args" in res:
-        res["outroLocal"] = os.path.abspath(__file__).lower() not in res.pop("args").lower()
+        alvo = os.path.abspath(sys.executable if CONGELADO else __file__).lower()
+        res["outroLocal"] = alvo not in res.pop("args").lower()
     return res
 
+
+
+# ======================================================================
+# E-mail (SMTP) — o próprio app manda o relatório
+# ======================================================================
+
+def normalizar_email(e):
+    base = {"ativo": False, "servidor": "", "porta": 587, "seguranca": "starttls", "usuario": "", "remetente": "",
+            "destinatarios": "", "quando": "problemas", "noManual": False, "anexar": True, "validarCertificado": True}
+    if isinstance(e, dict):
+        base.update({k: v for k, v in e.items() if k in base and v is not None})
+    try:
+        base["porta"] = int(base["porta"])
+    except (TypeError, ValueError):
+        base["porta"] = 587
+    if base["seguranca"] not in ("starttls", "ssl", "nenhuma"):
+        base["seguranca"] = "starttls"
+    if base["quando"] not in ("problemas", "sempre"):
+        base["quando"] = "problemas"
+    for k in ("servidor", "usuario", "remetente", "destinatarios"):
+        base[k] = str(base[k] or "").strip()
+    for k in ("ativo", "noManual", "anexar", "validarCertificado"):
+        base[k] = bool(base[k])
+    return base
+
+
+def lista_emails(s):
+    return [x for x in re.split(r"[;,\s]+", s or "") if "@" in x]
+
+
+def validar_email_cfg(e):
+    if not e["servidor"]:
+        raise Erro("informe o servidor SMTP")
+    if not lista_emails(e["destinatarios"]):
+        raise Erro("informe pelo menos um destinatário")
+    if not (e["remetente"] or e["usuario"]):
+        raise Erro("informe o remetente")
+
+
+def enviar_email(cfg, assunto, html_corpo, texto, anexos=()):
+    """Envia pelo SMTP configurado. anexos: [(nome, bytes, 'tipo/subtipo')]."""
+    e = cfg["email"]
+    validar_email_cfg(e)
+    senha = (carregar_cred() or {}).get("smtpPass", "")
+    msg = EmailMessage()
+    msg["Subject"] = assunto
+    msg["From"] = e["remetente"] or e["usuario"]
+    msg["To"] = ", ".join(lista_emails(e["destinatarios"]))
+    msg["Date"] = email.utils.formatdate(localtime=True)
+    msg["Message-ID"] = email.utils.make_msgid(domain="qlik-monitor")
+    msg.set_content(texto)
+    msg.add_alternative(html_corpo, subtype="html")
+    for nome, dados, tipo in anexos:
+        principal, _, sub = tipo.partition("/")
+        msg.add_attachment(dados, maintype=principal, subtype=sub, filename=nome)
+    ctx = ssl.create_default_context() if e["validarCertificado"] else ssl._create_unverified_context()
+    try:
+        if e["seguranca"] == "ssl":
+            srv = smtplib.SMTP_SSL(e["servidor"], e["porta"], timeout=30, context=ctx)
+        else:
+            srv = smtplib.SMTP(e["servidor"], e["porta"], timeout=30)
+        with srv:
+            srv.ehlo()
+            if e["seguranca"] == "starttls":
+                srv.starttls(context=ctx)
+                srv.ehlo()
+            if e["usuario"] and senha:
+                srv.login(e["usuario"], senha)
+            srv.send_message(msg)
+    except smtplib.SMTPAuthenticationError as x:
+        raise Erro("o servidor de e-mail recusou o usuário ou a senha (código %s)" % x.smtp_code)
+    except smtplib.SMTPRecipientsRefused:
+        raise Erro("o servidor de e-mail recusou os destinatários: %s" % msg["To"])
+    except smtplib.SMTPNotSupportedError as x:
+        raise Erro("o servidor de e-mail não aceita essa forma de conexão (%s). Confira o tipo de segurança e a porta" % x)
+    except ssl.SSLError as x:
+        raise Erro("erro de certificado/TLS com o servidor de e-mail (%s). Confira a porta e o tipo de segurança" % x)
+    except (smtplib.SMTPException, OSError) as x:
+        raise Erro("não consegui enviar o e-mail por %s:%d (%s)" % (e["servidor"], e["porta"], x))
+
+
+def assunto_dia(dia):
+    n = problemas(dia)
+    d = _data_br(dia["date"])[:5]
+    if not dia["tasks"]:
+        return "Cargas Qlik %s: nenhuma task atende aos filtros" % d
+    if n == 0:
+        return "Cargas Qlik %s: todas as %d tasks rodaram com sucesso" % (d, len(dia["tasks"]))
+    return "Cargas Qlik %s: %d task(s) precisam de atenção" % (d, n)
+
+
+def _email_moldura(titulo, sub, miolo):
+    """Layout em tabelas com estilos inline: funciona no Outlook e no Gmail."""
+    return ('<!DOCTYPE html><html lang="pt-BR"><head><meta charset="utf-8"></head><body style="margin:0;padding:0;background:#eef1f4">'
+            '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#eef1f4"><tr><td align="center" style="padding:20px 10px">'
+            '<table role="presentation" width="680" cellpadding="0" cellspacing="0" style="width:680px;max-width:100%;background:#ffffff;border-collapse:collapse;font-family:Segoe UI,Arial,sans-serif;color:#0b0c0d">'
+            '<tr><td style="background:#0b0c0d;color:#ffffff;padding:18px 24px"><div style="font-size:22px;font-weight:600">' + E(titulo) + '</div>'
+            '<div style="font-size:13px;color:#c9cfd4;padding-top:4px">' + E(sub) + '</div></td></tr>' + miolo +
+            '<tr><td style="padding:16px 24px;font-size:12px;color:#6b7680;border-top:1px solid #dde2e6">Enviado pelo Monitor de cargas Qlik ' + E(VERSAO) + '.</td></tr>'
+            '</table></td></tr></table></body></html>')
+
+
+def email_dia(dia):
+    ordem = {"fail": 0, "notrun": 1, "skip": 2, "run": 3, "ok": 4}
+    ts = sorted(dia["tasks"], key=lambda t: (ordem[tipo_task(t)], t.get("name", "").lower()))
+    n = {k: 0 for k in ordem}
+    for t in ts:
+        n[tipo_task(t)] += 1
+    ruins = n["fail"] + n["notrun"] + n["skip"]
+    sem_log = sum(1 for t in ts if tipo_task(t) == "fail" and not (t.get("log") or {}).get("available"))
+    cor = "#e8251a" if ruins else "#11663d"
+    if not ts:
+        veredito = "Nenhuma task atende aos filtros"
+    elif ruins:
+        veredito = "%d de %d tasks precisam de atenção" % (ruins, len(ts))
+    else:
+        veredito = "Todas as %d tasks rodaram com sucesso" % len(ts)
+    m = ('<tr><td style="padding:22px 24px 8px"><table role="presentation" cellpadding="0" cellspacing="0"><tr>'
+         '<td style="font-size:54px;font-weight:700;color:%s;padding-right:16px;line-height:1">%s</td>'
+         '<td style="font-size:19px;font-weight:600;vertical-align:middle">%s</td></tr></table></td></tr>') % (cor, ruins if ruins else "&#10003;", E(veredito))
+    celulas = "".join('<td width="25%%" style="padding:10px 12px;border:1px solid #dde2e6"><div style="font-size:24px;font-weight:700;color:%s">%d</div>'
+                      '<div style="font-size:12px;color:#4a5560">%s</div></td>' % ("#e8251a" if k == "fail" and n[k] else "#0b0c0d", n[k], l)
+                      for k, l in (("fail", "Falharam"), ("ok", "Sucesso"), ("notrun", "Não rodaram hoje"), ("skip", "Puladas")))
+    m += '<tr><td style="padding:8px 24px 6px"><table role="presentation" width="100%%" cellpadding="0" cellspacing="0" style="border-collapse:collapse"><tr>%s</tr></table></td></tr>' % celulas
+    if sem_log:
+        m += '<tr><td style="padding:4px 24px;font-size:13px;color:#9a5b00">%d falha(s) sem log: o diagnóstico usa só as mensagens da QMC.</td></tr>' % sem_log
+    for t in ts:
+        k = tipo_task(t)
+        if k not in ("fail", "notrun", "skip"):
+            continue
+        d = t.get("diagnostico") or {}
+        lg = t.get("log") or {}
+        borda, rot = {"fail": ("#e8251a", "FALHOU"), "notrun": ("#b87a00", "NÃO RODOU HOJE"), "skip": ("#b87a00", "PULADA")}[k]
+        meta = E(t.get("app") or "—") + (" · " + E(t["stream"]) if t.get("stream") else "") + " · início " + _fmt_t(t.get("startTime"))
+        corpo = ('<div style="font-size:16px;font-weight:600">%s <span style="font-size:11px;font-weight:700;color:#ffffff;background:%s;padding:2px 8px">%s</span></div>'
+                 '<div style="font-size:12px;color:#4a5560;padding:2px 0 8px">%s</div>') % (E(t.get("name")), borda, rot, meta)
+        if k == "fail" and not lg.get("available"):
+            corpo += '<div style="background:#fff3dc;padding:8px 10px;font-size:13px;margin-bottom:8px"><b style="color:#9a5b00">Log indisponível.</b> %s</div>' % E(lg.get("error") or "")
+        if d:
+            corpo += '<div style="font-size:14px;font-weight:600">%s <span style="font-weight:400;color:#6b7680;font-size:12px">(%s)</span></div>' % (
+                E(d.get("categoria")), "análise do Claude" if d.get("fonte") == "Claude" else "diagnóstico por regras")
+            corpo += '<div style="font-size:14px;padding:4px 0">%s</div>' % E(d.get("causa"))
+            if d.get("trecho"):
+                corpo += '<div style="font-family:Consolas,monospace;font-size:12px;background:#fde7e5;padding:8px 10px;word-break:break-all">%s</div>' % E(d["trecho"])
+            if d.get("solucao"):
+                corpo += '<div style="font-size:14px;font-weight:600;padding-top:8px">Como resolver</div><ol style="margin:4px 0 0 18px;padding:0;font-size:14px">%s</ol>' % "".join(
+                    '<li style="padding:2px 0">%s</li>' % E(x) for x in d["solucao"])
+        m += ('<tr><td style="padding:10px 24px"><table role="presentation" width="100%%" cellpadding="0" cellspacing="0"><tr>'
+              '<td style="border-left:5px solid %s;padding:10px 14px;background:#fafbfc">%s</td></tr></table></td></tr>') % (borda, corpo)
+    ok = [t.get("name", "") for t in ts if tipo_task(t) in ("ok", "run")]
+    if ok:
+        m += '<tr><td style="padding:10px 24px;font-size:13px;color:#4a5560"><b style="color:#0b0c0d">Rodaram normalmente (%d):</b> %s</td></tr>' % (len(ok), E(", ".join(ok)))
+    m += '<tr><td style="padding:6px 24px 14px;font-size:13px;color:#4a5560">O relatório completo, com filtros e os logs, vai em anexo (abra no navegador).</td></tr>'
+    sub = "Tasks: %s · %s · verificado em %s" % (dia.get("tag", ""), dia.get("server", ""), _fmt_t(dia.get("generatedAt")))
+    html_ = _email_moldura("Cargas Qlik · " + _data_br(dia["date"]), sub, m)
+    linhas_ = [assunto_dia(dia), sub, ""]
+    for t in ts:
+        k = tipo_task(t)
+        if k in ("fail", "notrun", "skip"):
+            d = t.get("diagnostico") or {}
+            linhas_ += ["* %s — %s — %s" % (t.get("name"), ROTULO[k], d.get("categoria", "")), "  " + d.get("causa", "")]
+            if d.get("trecho"):
+                linhas_.append("  Linha do erro: " + d["trecho"])
+            linhas_ += ["  %d. %s" % (i, x) for i, x in enumerate(d.get("solucao") or [], 1)] + [""]
+    if ok:
+        linhas_ += ["Rodaram normalmente (%d): %s" % (len(ok), ", ".join(ok))]
+    return html_, "\n".join(linhas_)
+
+
+def enviar_relatorio(cfg, dia, forcar=False):
+    """Manda o relatório do dia. Sem forcar, respeita a regra 'quando enviar'. Devolve o motivo de não enviar, ou ''."""
+    e = cfg.get("email") or {}
+    if not forcar and not e.get("ativo"):
+        return "envio por e-mail desligado"
+    if not forcar and e.get("quando") == "problemas" and problemas(dia) == 0:
+        return "nenhuma task com problema (o envio está configurado só para quando houver problema)"
+    html_, texto = email_dia(dia)
+    anexos = []
+    rel = os.path.join(cfg["pasta"], "relatorio-%s.html" % dia["date"])
+    if e.get("anexar", True) and os.path.exists(rel):
+        with open(rel, "rb") as fh:
+            anexos.append(("relatorio-cargas-qlik-%s.html" % dia["date"], fh.read(), "text/html"))
+    enviar_email(cfg, assunto_dia(dia), html_, texto, anexos)
+    say("Relatório enviado por e-mail para %s." % ", ".join(lista_emails(e.get("destinatarios"))))
+    return ""
+
+
+def enviar_falha(cfg, motivo):
+    e = (cfg or {}).get("email") or {}
+    if not e.get("ativo"):
+        return
+    miolo = ('<tr><td style="padding:22px 24px"><div style="font-size:19px;font-weight:600;color:#e8251a">A verificação de hoje não conseguiu rodar</div>'
+             '<div style="font-size:14px;padding-top:8px"><b>Motivo:</b> %s</div>'
+             '<div style="font-size:13px;color:#4a5560;padding-top:10px">Abra o Monitor de cargas e clique em “Verificar agora” para tentar de novo.</div></td></tr>') % E(motivo)
+    sub = "Tasks: %s · %s" % (descrever_filtro(cfg["filtro"]), cfg["servidor"])
+    enviar_email(cfg, "Cargas Qlik %s: a verificação não conseguiu rodar" % datetime.now().strftime("%d/%m"),
+                 _email_moldura("Cargas Qlik · " + datetime.now().strftime("%d/%m/%Y"), sub, miolo),
+                 "A verificação de hoje não conseguiu rodar.\nMotivo: %s" % motivo)
+
+
+def email_teste(cfg):
+    miolo = ('<tr><td style="padding:22px 24px"><div style="font-size:19px;font-weight:600;color:#11663d">O envio de e-mail está funcionando</div>'
+             '<div style="font-size:14px;padding-top:8px">Este é um e-mail de teste. O relatório diário vai chegar neste formato, '
+             'com as tasks que precisam de atenção, a causa provável e os passos para resolver.</div></td></tr>')
+    enviar_email(cfg, "Monitor de cargas Qlik: e-mail de teste", _email_moldura("Teste do Monitor de cargas", cfg["servidor"], miolo),
+                 "O envio de e-mail do Monitor de cargas Qlik está funcionando.")
+
+
+# ======================================================================
+# Atualização automática pelas releases do GitHub
+# ======================================================================
+
+def normalizar_atualizacao(a):
+    base = {"verificarAoAbrir": True, "automatica": False}
+    if isinstance(a, dict):
+        base.update({k: bool(v) for k, v in a.items() if k in base})
+    return base
+
+
+def versao_tupla(v):
+    nums = re.findall(r"\d+", v or "")[:4]
+    return tuple(int(x) for x in nums) + (0,) * (4 - len(nums))
+
+
+def arquivo_atual():
+    return os.path.abspath(sys.executable if CONGELADO else __file__)
+
+
+def nome_asset():
+    return "QlikMonitor.exe" if CONGELADO else "qlik_monitor.pyw"
+
+
+def _get_url(url, timeout, limite=None):
+    req = urllib.request.Request(url, headers={"User-Agent": "QlikMonitor/" + VERSAO, "Accept": "application/vnd.github+json"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        partes, total, prazo = [], 0, time.time() + timeout * 3
+        while True:
+            b = r.read(65536)
+            if not b:
+                break
+            partes.append(b)
+            total += len(b)
+            if (limite and total > limite) or time.time() > prazo:
+                raise Erro("download interrompido (grande ou lento demais)")
+        return b"".join(partes)
+
+
+def checar_atualizacao():
+    """Consulta a release mais nova. Devolve {'disponivel': bool, ...} sem nunca travar o app."""
+    try:
+        rel = json.loads(_get_url("https://api.github.com/repos/%s/releases/latest" % REPO_GITHUB, 8).decode("utf-8"))
+    except urllib.error.HTTPError as x:
+        if x.code == 404:
+            return {"disponivel": False, "atual": VERSAO, "semRelease": True}
+        return {"disponivel": False, "atual": VERSAO, "erro": "o GitHub respondeu HTTP %d" % x.code}
+    except Exception as x:
+        return {"disponivel": False, "atual": VERSAO, "erro": "não consegui consultar o GitHub (%s)" % x}
+    nova = (rel.get("tag_name") or "").lstrip("vV")
+    asset = next((a for a in rel.get("assets") or [] if a.get("name") == nome_asset()), None)
+    info = {"disponivel": False, "atual": VERSAO, "nova": nova, "notas": (rel.get("body") or "")[:4000],
+            "pagina": rel.get("html_url") or "https://github.com/%s/releases" % REPO_GITHUB}
+    if versao_tupla(nova) > versao_tupla(VERSAO) and asset:
+        info.update({"disponivel": True, "url": asset.get("browser_download_url"), "tamanho": asset.get("size", 0)})
+    return info
+
+
+def aplicar_atualizacao(info, args_reabrir=()):
+    """Baixa a versão nova, confere o arquivo, troca o atual (guardando o anterior) e abre a nova."""
+    if not info.get("disponivel") or not str(info.get("url", "")).startswith("https://"):
+        raise Erro("não há atualização disponível")
+    try:
+        dados = _get_url(info["url"], 60, limite=300 * 1024 * 1024)
+    except Erro:
+        raise
+    except Exception as x:
+        raise Erro("não consegui baixar a versão nova (%s)" % x)
+    atual = arquivo_atual()
+    pasta = os.path.dirname(atual)
+    if CONGELADO:
+        if dados[:2] != b"MZ" or len(dados) < 1024 * 1024:
+            raise Erro("o arquivo baixado não é um executável válido")
+    else:
+        try:
+            texto = dados.decode("utf-8")
+            compile(texto, "qlik_monitor.pyw", "exec")
+        except (UnicodeDecodeError, SyntaxError) as x:
+            raise Erro("o arquivo baixado está corrompido (%s)" % x)
+        m = re.search(r'^VERSAO = "([^"]+)"', texto, re.M)
+        if not m or versao_tupla(m.group(1)) != versao_tupla(info["nova"]):
+            raise Erro("a versão dentro do arquivo baixado não confere com a release")
+    novo = os.path.join(pasta, "." + os.path.basename(atual) + ".novo")
+    try:
+        with open(novo, "wb") as fh:
+            fh.write(dados)
+    except OSError as x:
+        raise Erro("não consegui gravar na pasta do programa (%s). Ela precisa permitir escrita" % x)
+    anterior = atual + ".anterior"
+    try:
+        if os.path.exists(anterior):
+            os.remove(anterior)
+        os.replace(atual, anterior)  # no Windows dá para renomear o .exe em uso
+        os.replace(novo, atual)
+    except OSError as x:
+        if not os.path.exists(atual) and os.path.exists(anterior):
+            os.replace(anterior, atual)
+        raise Erro("não consegui trocar o arquivo do programa (%s)" % x)
+    if CONGELADO:
+        cmd = [atual] + list(args_reabrir)
+    else:
+        pyw, _ = _comando_auto()
+        cmd = [pyw, atual] + list(args_reabrir)
+    subprocess.Popen(cmd, close_fds=True, creationflags=SEM_JANELA if WINDOWS else 0)
+    return True
+
+
+def limpar_atualizacao_antiga():
+    """Na versão nova, apaga a cópia anterior do .exe (o .pyw anterior fica como reserva)."""
+    if CONGELADO:
+        try:
+            os.remove(arquivo_atual() + ".anterior")
+        except OSError:
+            pass
 
 # ======================================================================
 # Janela: servidor só em 127.0.0.1 + Edge em modo aplicativo
@@ -1395,6 +1832,8 @@ class App:
         self.cfg = cfg
         self.prog = {"rodando": False, "linhas": [], "erro": "", "data": ""}
         self.cancelar = threading.Event()
+        self.atualizacao = None
+        self.sair = False
         self.ping = time.time()
         self.fechar = 0.0
         self.arquivo = None
@@ -1424,10 +1863,11 @@ class App:
         with self.lock:
             cfg, arq, erro = self.cfg, self.arquivo, self.erro_auto
             self.arquivo, self.erro_auto = None, ""
-        st = {"versao": VERSAO, "config": cfg, "arquivo": arq, "erroAuto": erro, "hoje": hoje()}
+        st = {"versao": VERSAO, "config": cfg, "arquivo": arq, "erroAuto": erro, "hoje": hoje(), "executavel": CONGELADO}
         c = carregar_cred()
         if c:
             st["usuario"], st["temChave"] = c["user"], bool(c.get("apiKey"))
+            st["temSenhaSmtp"] = bool(c.get("smtpPass"))
         if cfg:
             st["dias"] = listar_dias(cfg)
             st["filtroDesc"] = descrever_filtro(cfg["filtro"])
@@ -1462,6 +1902,13 @@ class App:
         def rodar():
             try:
                 dia = verificar(cfg, cred, self.cancelar.is_set)
+                if cfg["email"].get("ativo") and cfg["email"].get("noManual"):
+                    try:
+                        motivo = enviar_relatorio(cfg, dia)
+                        if motivo:
+                            self.say("E-mail não enviado: %s." % motivo)
+                    except Erro as x:
+                        self.say("Não consegui enviar o e-mail: %s" % x)
                 with self.lock:
                     self.prog["data"] = dia["date"]
             except Exception as e:
@@ -1540,6 +1987,7 @@ class App:
             c["apiKey"] = antiga.get("apiKey", "")
         if not c["pass"]:
             raise Erro("informe a senha")
+        c["smtpPass"] = antiga.get("smtpPass", "")
         salvar_cred(c)
         return {"usuario": c["user"], "temChave": bool(c["apiKey"])}
 
@@ -1609,6 +2057,11 @@ class App:
         if q.get("o") == "claude":
             webbrowser.open("https://claude.ai/new")
             return "ok"
+        if q.get("o") == "release":
+            pagina = (self.atualizacao or {}).get("pagina") or "https://github.com/%s/releases" % REPO_GITHUB
+            if pagina.startswith("https://github.com/"):
+                webbrowser.open(pagina)
+            return "ok"
         cfg = self.cfg_ok()
         if q.get("o") == "pasta":
             abrir(cfg["pasta"])
@@ -1617,6 +2070,71 @@ class App:
                 raise Erro("data inválida")
             abrir(os.path.join(cfg["pasta"], "relatorio-%s.html" % q["data"]))
         return "ok"
+
+    def r_exportar(self, req, q):
+        cfg = self.cfg_ok()
+        if not listar_dias(cfg):
+            raise Erro("ainda não há verificações salvas para exportar")
+        feitos = exportar_qlik(cfg)
+        return {"pastas": feitos, "dias": min(len(listar_dias(cfg)), DIAS_EXPORTADOS)}
+
+    def r_email(self, req, q):
+        """Salva as configurações de e-mail (a senha vai para o arquivo criptografado)."""
+        req = req or {}
+        cfg = self.cfg_ok()
+        e = normalizar_email(req)
+        if e["ativo"]:
+            validar_email_cfg(e)
+        if req.get("senha") or req.get("removerSenha"):
+            cred = carregar_cred()
+            if not cred:
+                raise Erro("cadastre primeiro o usuário do Qlik (a senha do e-mail fica no mesmo arquivo protegido)")
+            cred["smtpPass"] = "" if req.get("removerSenha") else req["senha"]
+            salvar_cred(cred)
+        cfg["email"] = e
+        salvar_config(cfg)
+        with self.lock:
+            self.cfg = carregar_config()
+        return {"email": e, "temSenhaSmtp": bool((carregar_cred() or {}).get("smtpPass"))}
+
+    def r_email_teste(self, req, q):
+        cfg = self.cfg_ok()
+        email_teste(cfg)
+        return {"para": lista_emails(cfg["email"]["destinatarios"])}
+
+    def r_email_enviar(self, req, q):
+        cfg = self.cfg_ok()
+        dia = carregar_dia(cfg, q.get("data") or "")
+        enviar_relatorio(cfg, dia, forcar=True)
+        return {"para": lista_emails(cfg["email"]["destinatarios"])}
+
+    def r_atualizacao(self, req, q):
+        if self.atualizacao is None or q.get("forcar"):
+            info = checar_atualizacao()  # fora do lock: pode levar alguns segundos
+            with self.lock:
+                self.atualizacao = info
+        with self.lock:
+            return dict(self.atualizacao)
+
+    def r_atualizar(self, req, q):
+        with self.lock:
+            if self.prog["rodando"]:
+                raise Erro("espere a verificação em andamento terminar")
+            info = self.atualizacao
+        if not info:
+            info = checar_atualizacao()
+        aplicar_atualizacao(info)
+        with self.lock:
+            self.sair = True
+        return {"ok": True, "versao": info.get("nova")}
+
+    def r_config_atualizacao(self, req, q):
+        cfg = self.cfg_ok()
+        cfg["atualizacao"] = normalizar_atualizacao(req or {})
+        salvar_config(cfg)
+        with self.lock:
+            self.cfg = carregar_config()
+        return cfg["atualizacao"]
 
     def r_ping(self, req, q):
         return "ok"
@@ -1628,7 +2146,9 @@ class App:
 
     ROTAS = {"estado": r_estado, "dia": r_dia, "log": r_log, "verificar": r_verificar, "progresso": r_progresso, "testar": r_testar,
              "catalogo": r_catalogo, "previa": r_previa, "config": r_config, "credencial": r_credencial, "anexar": r_anexar,
-             "agenda": r_agenda, "pergunta": r_pergunta, "cancelar": r_cancelar, "agendar": r_agendar, "desagendar": r_desagendar, "abrir": r_abrir, "ping": r_ping, "fechar": r_fechar}
+             "agenda": r_agenda, "pergunta": r_pergunta, "cancelar": r_cancelar, "exportar": r_exportar, "agendar": r_agendar, "desagendar": r_desagendar, "abrir": r_abrir, "ping": r_ping, "fechar": r_fechar,
+             "email": r_email, "email-teste": r_email_teste, "email-enviar": r_email_enviar,
+             "atualizacao": r_atualizacao, "atualizar": r_atualizar, "config-atualizacao": r_config_atualizacao}
 
     def handler(app):
         class H(BaseHTTPRequestHandler):
@@ -1694,8 +2214,13 @@ class App:
         while True:
             time.sleep(2)
             with self.lock:
+                sair = self.sair
                 rodando = self.prog["rodando"]
                 sem_ping = time.time() - self.ping
+            if sair:
+                time.sleep(1.5)  # deixa a resposta chegar na janela antes de fechar
+                break
+            with self.lock:
                 fechou = self.fechar and time.time() - self.fechar > 6 and self.fechar > self.ping
             if rodando:
                 continue
@@ -1712,8 +2237,21 @@ def rodar_auto(cfg):
     pasta = cfg["pasta"] if cfg else r"C:\QlikMonitor"
     os.makedirs(pasta, exist_ok=True)
 
+    if cfg and cfg["atualizacao"].get("automatica"):
+        info = checar_atualizacao()
+        if info.get("disponivel"):
+            try:
+                aplicar_atualizacao(info, ["--auto"])
+                return  # a versão nova assume a verificação de hoje
+            except Erro as x:
+                registrar_erro(pasta, "atualização automática falhou: %s" % x)
+
     def falha(msg):
         registrar_erro(pasta, msg)
+        try:
+            enviar_falha(cfg, msg)
+        except Erro as x:
+            registrar_erro(pasta, "e-mail de falha não enviado: %s" % x)
         try:
             with open(os.path.join(pasta, "relatorio-%s.html" % hoje()), "w", encoding="utf-8") as fh:
                 fh.write(relatorio_erro(msg, cfg))
@@ -1730,12 +2268,28 @@ def rodar_auto(cfg):
         dia = verificar(cfg, cred)
     except Exception as e:
         return falha(str(e) if isinstance(e, Erro) else "erro inesperado: %r" % e)
+    try:
+        motivo = enviar_relatorio(cfg, dia)
+        if motivo and cfg["email"].get("ativo"):
+            registrar_erro(pasta, "e-mail não enviado: %s" % motivo)
+    except Erro as x:
+        registrar_erro(pasta, "e-mail não enviado: %s" % x)
     if problemas(dia):
         App(cfg).rodar()
 
 
 def main():
     args = sys.argv[1:]
+    if "--versao" in args:  # usado pela compilação automática para conferir o .exe
+        i = args.index("--versao")
+        destino = args[i + 1] if i + 1 < len(args) else None
+        if destino:
+            with open(destino, "w", encoding="utf-8") as fh:
+                fh.write(VERSAO)
+        else:
+            mensagem("Monitor de cargas Qlik", "Versão " + VERSAO)
+        return
+    limpar_atualizacao_antiga()
     auto = "--auto" in args
     arquivo = next((a for a in args if not a.startswith("--")), None)
     cfg = carregar_config()
@@ -1746,6 +2300,11 @@ def main():
 
 
 if __name__ == "__main__":
+    # no .exe sem console não existe saída padrão; sem isso, avisos internos derrubariam threads
+    if sys.stdout is None:
+        sys.stdout = open(os.devnull, "w")
+    if sys.stderr is None:
+        sys.stderr = open(os.devnull, "w")
     if sys.version_info < (3, 8):
         mensagem("Monitor de cargas Qlik", "Este programa precisa do Python 3.8 ou mais novo.")
         sys.exit(1)

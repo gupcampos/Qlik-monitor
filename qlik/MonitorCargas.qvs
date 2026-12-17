@@ -1,0 +1,106 @@
+///$tab Main
+// ==========================================================================
+//  App "Monitor de cargas" — script de carga
+//  Lê as tabelas que o Monitor de cargas Qlik grava na pasta compartilhada
+//  (Configuração > "Pasta compartilhada para o Qlik Sense / NPrinting").
+//
+//  Antes de recarregar: crie na QMC uma Data connection do tipo Pasta,
+//  chamada QlikMonitor, apontando para essa pasta (ex.: \\servidor\QlikMonitor).
+//  A conta de serviço do Qlik precisa de leitura nela.
+// ==========================================================================
+
+SET ThousandSep='.';
+SET DecimalSep=',';
+SET DateFormat='DD/MM/YYYY';
+SET TimestampFormat='DD/MM/YYYY hh:mm:ss';
+SET vPasta = 'lib://QlikMonitor';
+
+// ---------- Uma linha por verificação (por dia) ----------
+ExecTmp:
+LOAD
+    Date(Date#(Data, 'YYYY-MM-DD'))                              AS Data,
+    Timestamp(Timestamp#(VerificadoEm, 'YYYY-MM-DD hh:mm:ss'))   AS VerificadoEm,
+    Servidor                                                     AS ServidorQMC,
+    Selecao                                                      AS TasksMonitoradas,
+    Num#(TotalTasks)                                             AS TotalTasks,
+    Num#(Problemas)                                              AS ProblemasDia,
+    Num#(Falhas)                                                 AS FalhasDia,
+    Num#(NaoRodaram)                                             AS NaoRodaramDia,
+    Num#(Puladas)                                                AS PuladasDia,
+    Num#(FalhasSemLog)                                           AS FalhasSemLogDia
+FROM [$(vPasta)/qlik-monitor-execucoes.csv]
+(txt, utf8, embedded labels, delimiter is ';', msq);
+
+MaxData:
+LOAD Max(Data) AS MaxData RESIDENT ExecTmp;
+LET vUltimaDataNum = Alt(Peek('MaxData', 0, 'MaxData'), 0);
+DROP TABLE MaxData;
+
+Execucoes:
+NoConcatenate
+LOAD
+    *,
+    If(Data = $(vUltimaDataNum), 'Sim', 'Não')    AS UltimaVerificacao
+RESIDENT ExecTmp;
+DROP TABLE ExecTmp;
+
+// ---------- Uma linha por task por dia ----------
+Tasks:
+LOAD
+    Date(Date#(Data, 'YYYY-MM-DD'))                              AS Data,
+    Data & '|' & TaskId                                          AS %ChaveTask,
+    TaskId,
+    Task,
+    Tipo                                                         AS TipoTask,
+    App,
+    Stream,
+    Habilitada,
+    Num#(StatusCodigo)                                           AS StatusCodigo,
+    StatusQMC,
+    Situacao,
+    If(Len(Inicio), Timestamp(Timestamp#(Inicio, 'YYYY-MM-DD hh:mm:ss')))  AS Inicio,
+    If(Len(Fim),    Timestamp(Timestamp#(Fim,    'YYYY-MM-DD hh:mm:ss')))  AS Fim,
+    Num#(DuracaoSeg)                                             AS DuracaoSeg,
+    Interval(Num#(DuracaoSeg) / 86400, 'hh:mm:ss')               AS Duracao,
+    RodouHoje,
+    LogDisponivel,
+    OrigemLog,
+    MotivoSemLog,
+    ArquivoLog,
+    If(Len(TipoErro), TipoErro, If(Situacao = 'Sucesso', 'Sem erro', 'Não identificado'))  AS TipoErro,
+    Causa,
+    LinhaErro,
+    Prevencao,
+    Confianca,
+    FonteDiagnostico,
+    MensagensQMC,
+    If(Match(Situacao, 'Falhou', 'Não rodou hoje', 'Pulada'), 1, 0)  AS FlagProblema,
+    If(Situacao = 'Falhou', 1, 0)                                AS FlagFalha,
+    If(Situacao = 'Falhou' and LogDisponivel = 'Não', 1, 0)      AS FlagSemLog
+FROM [$(vPasta)/qlik-monitor-tasks.csv]
+(txt, utf8, embedded labels, delimiter is ';', msq);
+
+// ---------- Passos de solução de cada task com erro ----------
+Solucoes:
+LOAD
+    Data & '|' & TaskId                                          AS %ChaveTask,
+    Num#(Passo)                                                  AS Passo,
+    Num#(Passo) & '. ' & Solucao                                 AS PassoSolucao,
+    Solucao
+FROM [$(vPasta)/qlik-monitor-solucoes.csv]
+(txt, utf8, embedded labels, delimiter is ';', msq);
+
+///$tab Variáveis
+// Variáveis usadas no assunto e no corpo do e-mail do NPrinting.
+// Elas consideram só a última verificação, então funcionam com ou sem filtro.
+LET vUltimaData       = If($(vUltimaDataNum) > 0, Date($(vUltimaDataNum), 'DD/MM/YYYY'), 'sem verificação');
+SET vProblemas        = =Sum({<UltimaVerificacao={'Sim'}>} FlagProblema);
+SET vFalhas           = =Sum({<UltimaVerificacao={'Sim'}>} FlagFalha);
+SET vFalhasSemLog     = =Sum({<UltimaVerificacao={'Sim'}>} FlagSemLog);
+SET vTotalTasks       = =Count({<UltimaVerificacao={'Sim'}>} DISTINCT TaskId);
+SET vVerificadoEm     = =Timestamp(Max({<UltimaVerificacao={'Sim'}>} VerificadoEm), 'DD/MM/YYYY hh:mm');
+SET vVerificouHoje    = =If(Max(Data) = Today(), 'Sim', 'Não');
+SET vAssunto          = =If(Max(Data) <> Today(), 'Cargas Qlik: a verificação de hoje não rodou',
+                           If(Sum({<UltimaVerificacao={'Sim'}>} FlagProblema) = 0,
+                              'Cargas Qlik ' & Date(Max(Data), 'DD/MM') & ': todas as tasks rodaram com sucesso',
+                              'Cargas Qlik ' & Date(Max(Data), 'DD/MM') & ': ' & Sum({<UltimaVerificacao={'Sim'}>} FlagProblema) & ' task(s) precisam de atenção'));

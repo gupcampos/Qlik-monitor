@@ -1,0 +1,609 @@
+///$tab Configuração
+// ==========================================================================
+//  App "Monitor de cargas" — versão que roda dentro do Qlik Sense
+//  Faz o mesmo que o Monitor de cargas em Python, sem nada instalado fora do Qlik:
+//    - lê as tasks e o resultado da última execução pela API do QRS
+//      (mesma conexão REST dos apps de monitoramento do Qlik);
+//    - lê o log das tasks que falharam na pasta ArchivedLogs;
+//    - diagnostica o erro por regras e monta os passos de solução;
+//    - monta uma pergunta pronta para colar no claude.ai;
+//    - guarda o histórico diário em QVD, para o painel e o NPrinting.
+//  Escrito para Qlik Sense Enterprise on Windows (November 2025).
+//  Instalação e pastas sugeridas: docs/APP_QLIK.md
+// ==========================================================================
+
+// ---------- Conexões ----------
+// Conexão REST com o QRS que os apps de monitoramento já usam.
+SET vConexaoQRS = 'monitor_apps_REST_task';
+// Endereço do QRS: copie o servidor (e o prefixo do virtual proxy, se houver)
+// da URL da conexão monitor_apps_REST_task. Ex.: https://qlik.empresa.local/qrs
+SET vQRS = 'https://qlik.suaempresa.local/qrs';
+// Chave anti-falsificação: use o mesmo valor de X-Qlik-XrfKey da conexão
+// monitor_apps_REST_task (QMC > Data connections > Edit > Query headers).
+SET vXrfKey = '0000000000000000';
+// Conexão de pasta para "Archived logs root folder" (QMC > Service cluster).
+SET vLogs = 'lib://ArchivedLogs';
+// Conexão de pasta onde o app pode gravar: histórico (QVD) e a subpasta LogsAnexados.
+SET vPastaMonitor = 'lib://QlikMonitor';
+
+// ---------- Geral ----------
+SET vFuso = 'Brasilia';         // fuso para converter os horários do QRS (que vêm em UTC)
+SET vDiasHistorico = 120;       // quantos dias de histórico manter
+SET vFormatoLog = 'utf8';       // se o texto dos logs aparecer embaralhado, troque por: codepage is 1200
+
+// ---------- Quais tasks monitorar (deixe vazio para não filtrar) ----------
+SET vTags = 'Diario';           // uma ou mais tags separadas por vírgula
+SET vTagsTodas = 0;             // 0 = tem qualquer uma das tags; 1 = tem todas
+SET vNomePadrao = '';           // nome da task com curingas, separados por vírgula. Ex.: PRD_*, *Diario*
+SET vExcluirPadrao = '';        // nomes a excluir, com curingas. Ex.: *teste*, *homolog*
+SET vApp = '';                  // nome do app (aceita curingas). Ex.: Vendas*
+SET vStream = '';               // stream do app (aceita curingas)
+SET vPropNome = '';             // propriedade personalizada da task. Ex.: Criticidade
+SET vPropValor = '';            // valor da propriedade (vazio = qualquer valor)
+SET vSoHabilitadas = 0;         // 1 = só tasks habilitadas
+
+SET ThousandSep='.';
+SET DecimalSep=',';
+SET DateFormat='DD/MM/YYYY';
+SET TimestampFormat='DD/MM/YYYY hh:mm:ss';
+
+///$tab QRS
+// ---------- Tasks de recarga com tags, propriedades, app/stream e última execução ----------
+LIB CONNECT TO '$(vConexaoQRS)';
+
+RestTasks:
+SQL SELECT
+    "id" AS "id_task",
+    "name" AS "name_task",
+    "enabled",
+    "modifiedByUserName",
+    "__KEY_root",
+    (SELECT
+        "id" AS "id_app",
+        "name" AS "name_app",
+        "__KEY_app",
+        "__FK_app",
+        (SELECT
+            "name" AS "name_stream",
+            "__FK_stream"
+        FROM "stream" FK "__FK_stream")
+    FROM "app" PK "__KEY_app" FK "__FK_app"),
+    (SELECT
+        "__KEY_operational",
+        "__FK_operational",
+        (SELECT
+            "status",
+            "startTime",
+            "stopTime",
+            "duration",
+            "fileReferenceID",
+            "scriptLogAvailable",
+            "scriptLogLocation",
+            "executingNodeName",
+            "__KEY_lastExecutionResult",
+            "__FK_lastExecutionResult",
+            (SELECT
+                "message",
+                "detailCreatedDate",
+                "__FK_details"
+            FROM "details" FK "__FK_details")
+        FROM "lastExecutionResult" PK "__KEY_lastExecutionResult" FK "__FK_lastExecutionResult")
+    FROM "operational" PK "__KEY_operational" FK "__FK_operational"),
+    (SELECT
+        "name" AS "name_tag",
+        "__FK_tags"
+    FROM "tags" FK "__FK_tags"),
+    (SELECT
+        "value" AS "value_cp",
+        "__KEY_customProperties",
+        "__FK_customProperties",
+        (SELECT
+            "name" AS "name_cpdef",
+            "__FK_definition"
+        FROM "definition" FK "__FK_definition")
+    FROM "customProperties" PK "__KEY_customProperties" FK "__FK_customProperties")
+FROM JSON (wrap on) "root" PK "__KEY_root"
+WITH CONNECTION (
+    URL "$(vQRS)/reloadtask/full?xrfkey=$(vXrfKey)",
+    HTTPHEADER "X-Qlik-Xrfkey" "$(vXrfKey)"
+);
+
+T_Root:
+LOAD [__KEY_root] AS %KeyRoot, [id_task] AS TaskId, [name_task] AS Task,
+     [enabled] AS HabilitadaRaw, [modifiedByUserName] AS ModificadaPor
+RESIDENT RestTasks WHERE NOT IsNull([__KEY_root]);
+
+T_App:
+LOAD [__FK_app] AS %KeyRoot, [__KEY_app] AS %KeyApp, [id_app] AS AppId, [name_app] AS App
+RESIDENT RestTasks WHERE NOT IsNull([__FK_app]);
+
+T_Stream:
+LOAD [__FK_stream] AS %KeyApp, [name_stream] AS Stream
+RESIDENT RestTasks WHERE NOT IsNull([__FK_stream]);
+
+T_Op:
+LOAD [__FK_operational] AS %KeyRoot, [__KEY_operational] AS %KeyOp
+RESIDENT RestTasks WHERE NOT IsNull([__FK_operational]);
+
+T_Last:
+LOAD [__FK_lastExecutionResult] AS %KeyOp, [__KEY_lastExecutionResult] AS %KeyLast,
+     [status] AS StatusCodigo, [startTime] AS InicioTxt, [stopTime] AS FimTxt, [duration] AS DuracaoMs,
+     [fileReferenceID] AS FileReferenceID, [scriptLogAvailable] AS ScriptLogDisponivel,
+     [scriptLogLocation] AS ScriptLogLocal, [executingNodeName] AS NoExecucao
+RESIDENT RestTasks WHERE NOT IsNull([__FK_lastExecutionResult]);
+
+T_Details:
+LOAD [__FK_details] AS %KeyLast, [message] AS Mensagem, [detailCreatedDate] AS DataMensagem
+RESIDENT RestTasks WHERE NOT IsNull([__FK_details]) AND Len(Trim([message])) > 0;
+
+T_Tags:
+LOAD [__FK_tags] AS %KeyRoot, [name_tag] AS Tag
+RESIDENT RestTasks WHERE NOT IsNull([__FK_tags]);
+
+T_CP:
+LOAD [__FK_customProperties] AS %KeyRoot, [__KEY_customProperties] AS %KeyCP, [value_cp] AS ValorPropriedade
+RESIDENT RestTasks WHERE NOT IsNull([__FK_customProperties]);
+
+T_CPDef:
+LOAD [__FK_definition] AS %KeyCP, [name_cpdef] AS Propriedade
+RESIDENT RestTasks WHERE NOT IsNull([__FK_definition]);
+
+DROP TABLE RestTasks;
+
+// Uma linha por task, com app, stream, última execução e mensagens da QMC
+TaskBase:
+NoConcatenate LOAD * RESIDENT T_Root;
+LEFT JOIN (TaskBase) LOAD * RESIDENT T_App;
+LEFT JOIN (TaskBase) LOAD * RESIDENT T_Stream;
+LEFT JOIN (TaskBase) LOAD * RESIDENT T_Op;
+LEFT JOIN (TaskBase) LOAD * RESIDENT T_Last;
+LEFT JOIN (TaskBase) LOAD %KeyLast, Concat(Mensagem, ' | ', DataMensagem) AS MensagensQMC
+RESIDENT T_Details GROUP BY %KeyLast;
+
+MapRootTask:
+MAPPING LOAD %KeyRoot, TaskId RESIDENT T_Root;
+
+TaskTags:
+LOAD ApplyMap('MapRootTask', %KeyRoot) AS TaskId, Tag RESIDENT T_Tags;
+
+T_CPFull:
+NoConcatenate LOAD %KeyRoot, %KeyCP, ValorPropriedade RESIDENT T_CP;
+LEFT JOIN (T_CPFull) LOAD %KeyCP, Propriedade RESIDENT T_CPDef;
+
+TaskProps:
+LOAD ApplyMap('MapRootTask', %KeyRoot) AS TaskId, Propriedade, ValorPropriedade RESIDENT T_CPFull;
+
+DROP TABLES T_Root, T_App, T_Stream, T_Op, T_Last, T_Details, T_Tags, T_CP, T_CPDef, T_CPFull;
+DROP FIELDS %KeyRoot, %KeyApp, %KeyOp, %KeyLast FROM TaskBase;
+
+///$tab Seleção
+// ---------- Aplica os filtros da aba Configuração ----------
+LET vMinTags = 1;
+IF Len(Trim('$(vTags)')) > 0 THEN
+    TagsAlvo:
+    LOAD DISTINCT Lower(Trim(SubField('$(vTags)', ','))) AS TagAlvo AUTOGENERATE 1;
+    IF $(vTagsTodas) = 1 THEN
+        LET vMinTags = NoOfRows('TagsAlvo');
+    END IF
+    MapTagOk:
+    MAPPING LOAD TaskId, Count(DISTINCT Lower(Tag)) AS QtdTags
+    RESIDENT TaskTags WHERE Exists(TagAlvo, Lower(Tag)) GROUP BY TaskId;
+    DROP TABLE TagsAlvo;
+ELSE
+    MapTagOk:
+    MAPPING LOAD 'x' AS A, 0 AS B AUTOGENERATE 1;
+END IF
+
+IF Len(Trim('$(vPropNome)')) > 0 THEN
+    MapPropOk:
+    MAPPING LOAD DISTINCT TaskId, 1 AS Ok RESIDENT TaskProps
+    WHERE Lower(Trim(Propriedade)) = Lower(Trim('$(vPropNome)'))
+      AND (Len(Trim('$(vPropValor)')) = 0 OR Lower(Trim(ValorPropriedade)) = Lower(Trim('$(vPropValor)')));
+ELSE
+    MapPropOk:
+    MAPPING LOAD 'x' AS A, 0 AS B AUTOGENERATE 1;
+END IF
+
+// listas de curingas para WildMatch: 'a','b'
+LET vNomeLista    = Chr(39) & Replace(Replace(Trim('$(vNomePadrao)'), ', ', ','), ',', Chr(39) & ',' & Chr(39)) & Chr(39);
+LET vExcluirLista = Chr(39) & Replace(Replace(Trim('$(vExcluirPadrao)'), ', ', ','), ',', Chr(39) & ',' & Chr(39)) & Chr(39);
+
+TasksAtual:
+LOAD
+    *,
+    If(StatusCodigo = 7, If(RodouHoje = 'Sim', 'Sucesso', 'Não rodou hoje'),
+       If(Match(StatusCodigo, 6, 8, 11), 'Falhou',
+       If(StatusCodigo = 9, 'Pulada',
+       If(Match(StatusCodigo, 1, 2, 3, 4, 5, 10), 'Em execução', 'Não rodou hoje'))))  AS Situacao;
+LOAD
+    *,
+    If(Floor(Inicio) = Floor(Today(1)), 'Sim', 'Não')                                AS RodouHoje;
+LOAD
+    TaskId,
+    Task,
+    If(Lower(HabilitadaRaw) = 'true' OR HabilitadaRaw = -1, 'Sim', 'Não')            AS Habilitada,
+    ModificadaPor,
+    AppId,
+    App,
+    Stream,
+    Num(StatusCodigo)                                                                AS StatusCodigo,
+    Pick(Num(StatusCodigo) + 1, 'NeverStarted', 'Triggered', 'Started', 'Queued', 'AbortInitiated',
+         'Aborting', 'Aborted', 'FinishedSuccess', 'FinishedFail', 'Skipped', 'Retry', 'Error', 'Reset')  AS StatusQMC,
+    If(Num#(Left(InicioTxt, 4)) >= 1900,
+       ConvertToLocalTime(Timestamp#(Left(InicioTxt, 19), 'YYYY-MM-DDThh:mm:ss'), '$(vFuso)'))  AS Inicio,
+    If(Num#(Left(FimTxt, 4)) >= 1900,
+       ConvertToLocalTime(Timestamp#(Left(FimTxt, 19), 'YYYY-MM-DDThh:mm:ss'), '$(vFuso)'))     AS Fim,
+    Round(Alt(Num(DuracaoMs), 0) / 1000)                                              AS DuracaoSeg,
+    FileReferenceID,
+    ScriptLogDisponivel,
+    ScriptLogLocal,
+    NoExecucao,
+    MensagensQMC
+RESIDENT TaskBase
+WHERE (Len(Trim('$(vTags)')) = 0 OR ApplyMap('MapTagOk', TaskId, 0) >= $(vMinTags))
+  AND (Len(Trim('$(vNomePadrao)')) = 0 OR WildMatch(Task, $(vNomeLista)) > 0)
+  AND (Len(Trim('$(vExcluirPadrao)')) = 0 OR WildMatch(Task, $(vExcluirLista)) = 0)
+  AND (Len(Trim('$(vApp)')) = 0 OR WildMatch(App, '$(vApp)') > 0)
+  AND (Len(Trim('$(vStream)')) = 0 OR WildMatch(Stream, '$(vStream)') > 0)
+  AND (Len(Trim('$(vPropNome)')) = 0 OR ApplyMap('MapPropOk', TaskId, 0) = 1)
+  AND ($(vSoHabilitadas) = 0 OR Lower(HabilitadaRaw) = 'true' OR HabilitadaRaw = -1);
+
+DROP TABLE TaskBase;
+TRACE Tasks monitoradas: $(=NoOfRows('TasksAtual'));
+
+///$tab Logs
+// ---------- Para cada task que falhou: acha o log, lê e separa as linhas de erro ----------
+// Ordem de busca:
+//   1. $(vPastaMonitor)/LogsAnexados/<TaskId>.log ou <nome da task>.log  (log anexado à mão,
+//      aceito só se foi salvo depois do início da execução que falhou)
+//   2. $(vLogs)/<nó que executou>/Script/<arquivo informado pelo QRS>
+//   3. o log mais recente do app em $(vLogs)/*/Script/, se for desta execução
+LET vPadroesErro = Chr(39) & Replace('*error*;*erro*;*fail*;*falh*;*exception*;*denied*;*negado*;*not found*;*não encontrad*;*abort*;*ora-*;*sqlstate*;*timeout*', ';', Chr(39) & ',' & Chr(39)) & Chr(39);
+// Números guardados em variáveis com ponto decimal fixo: com DecimalSep=',' a expansão $(v)
+// viraria "46371,5" e quebraria as comparações.
+
+TaskLog:
+LOAD '' AS TaskId, '' AS LogDisponivel, '' AS OrigemLog, '' AS ArquivoLog, '' AS MotivoSemLog,
+     '' AS LinhaErro, '' AS TrechoErros, '' AS FimLog
+AUTOGENERATE 0;
+
+FOR i = 0 TO NoOfRows('TasksAtual') - 1
+    IF Peek('Situacao', $(i), 'TasksAtual') = 'Falhou' THEN
+        LET vTid    = Peek('TaskId', $(i), 'TasksAtual');
+        LET vAppId  = Peek('AppId', $(i), 'TasksAtual');
+        LET vNo     = Peek('NoExecucao', $(i), 'TasksAtual');
+        LET vInicio = Num(Alt(Num(Peek('Inicio', $(i), 'TasksAtual')), 0), '0.0000000000', '.', '');
+        LET vLocal  = SubField(Replace(Peek('ScriptLogLocal', $(i), 'TasksAtual'), '/', '\'), '\', -1);
+        LET vSeguro = PurgeChar(Peek('Task', $(i), 'TasksAtual'), '\/:*?"<>|' & Chr(39));
+        LET vArq = '';
+        LET vOrigem = '';
+        LET vMotivo = '';
+
+        // log anexado só vale se foi salvo depois do início da execução que falhou
+        IF Not IsNull(FileSize('$(vPastaMonitor)/LogsAnexados/$(vTid).log')) AND Num(FileTime('$(vPastaMonitor)/LogsAnexados/$(vTid).log')) >= $(vInicio) - 2/1440 THEN
+            LET vArq = '$(vPastaMonitor)/LogsAnexados/$(vTid).log';
+            LET vOrigem = 'anexado manualmente';
+        ELSEIF Not IsNull(FileSize('$(vPastaMonitor)/LogsAnexados/$(vSeguro).log')) AND Num(FileTime('$(vPastaMonitor)/LogsAnexados/$(vSeguro).log')) >= $(vInicio) - 2/1440 THEN
+            LET vArq = '$(vPastaMonitor)/LogsAnexados/$(vSeguro).log';
+            LET vOrigem = 'anexado manualmente';
+        ELSEIF Len('$(vLocal)') > 0 AND Len('$(vNo)') > 0 AND Not IsNull(FileSize('$(vLogs)/$(vNo)/Script/$(vLocal)')) THEN
+            LET vArq = '$(vLogs)/$(vNo)/Script/$(vLocal)';
+            LET vOrigem = 'ArchivedLogs';
+        ELSE
+            LET vMaisRecente = 0;
+            LET vCandidato = '';
+            FOR EACH vDir IN DirList('$(vLogs)/*')
+                FOR EACH vF IN FileList('$(vDir)/Script/$(vAppId)*.log')
+                    IF Num(FileTime('$(vF)')) > $(vMaisRecente) THEN
+                        LET vMaisRecente = Num(Num(FileTime('$(vF)')), '0.0000000000', '.', '');
+                        LET vCandidato = '$(vF)';
+                    END IF
+                NEXT vF
+            NEXT vDir
+            // aceita se o arquivo foi gravado depois do início desta execução (folga de 2 min)
+            IF Len('$(vCandidato)') > 0 AND $(vMaisRecente) >= $(vInicio) - 2/1440 THEN
+                LET vArq = '$(vCandidato)';
+                LET vOrigem = 'ArchivedLogs (mais recente do app)';
+            ELSEIF Len('$(vCandidato)') > 0 THEN
+                LET vMotivo = 'o log desta execução não está na pasta ArchivedLogs (o mais recente do app é de ' & Timestamp($(vMaisRecente), 'DD/MM hh:mm') & ')';
+            ELSEIF Lower(Peek('ScriptLogDisponivel', $(i), 'TasksAtual')) = 'false' THEN
+                LET vMotivo = 'o QRS informa que esta execução não gerou log de script';
+            ELSE
+                LET vMotivo = 'nenhum log deste app foi encontrado na pasta ArchivedLogs';
+            END IF
+        END IF
+
+        IF Len('$(vArq)') > 0 THEN
+            // lê o arquivo sem derrubar a recarga se ele não puder ser aberto
+            SET ErrorMode = 0;
+            LogTmp:
+            LOAD
+                RecNo()                                                 AS NumLinha,
+                Linha,
+                If(WildMatch(Lower(Linha), $(vPadroesErro)) > 0, 1, 0)  AS ErroFlag;
+            LOAD @1:n AS Linha
+            FROM [$(vArq)] (fix, $(vFormatoLog), no labels, record is line);
+            SET ErrorMode = 1;
+
+            LET vTotLinhas = Alt(NoOfRows('LogTmp'), 0);
+            IF $(vTotLinhas) = 0 THEN
+                IF Not IsNull(TableNumber('LogTmp')) THEN
+                    DROP TABLE LogTmp;
+                END IF
+                LET vMotivo = 'o arquivo de log ($(vOrigem)) está vazio ou não pôde ser lido';
+                LET vArq = '';
+            END IF
+        END IF
+
+        IF Len('$(vArq)') > 0 THEN
+            // linha do erro: a última com erro que não seja o “Execution Failed/finished” genérico
+            AuxErro:
+            LOAD Max(If(ErroFlag = 1, NumLinha))                                                              AS UltErro,
+                 Max(If(ErroFlag = 1 AND NOT WildMatch(Lower(Linha), '*execution failed*', '*execution finished*'), NumLinha)) AS UltErroEspecifico,
+                 Sum(ErroFlag)                                                                                AS QtdErro
+            RESIDENT LogTmp;
+            LET vLinhaErroN = Alt(Peek('UltErroEspecifico', 0, 'AuxErro'), Peek('UltErro', 0, 'AuxErro'), $(vTotLinhas));
+            LET vQtdErro = Alt(Peek('QtdErro', 0, 'AuxErro'), 0);
+            DROP TABLE AuxErro;
+
+            // no máximo as últimas 60 linhas com erro, mais o contexto da linha do erro
+            LET vLimErro = 0;
+            IF $(vQtdErro) > 60 THEN
+                AuxOrdem:
+                LOAD NumLinha AS NE RESIDENT LogTmp WHERE ErroFlag = 1 ORDER BY NumLinha DESC;
+                AuxLim:
+                LOAD Min(NE) AS Lim RESIDENT AuxOrdem WHERE RecNo() <= 60;
+                LET vLimErro = Alt(Peek('Lim', 0, 'AuxLim'), 0);
+                DROP TABLES AuxOrdem, AuxLim;
+            END IF
+
+            Concatenate (TaskLog)
+            LOAD
+                '$(vTid)'                                                                  AS TaskId,
+                'Sim'                                                                      AS LogDisponivel,
+                '$(vOrigem)'                                                               AS OrigemLog,
+                '$(vArq)'                                                                  AS ArquivoLog,
+                ''                                                                         AS MotivoSemLog,
+                Trim(Concat(If(NumLinha = $(vLinhaErroN), Linha)))                         AS LinhaErro,
+                Concat(If((ErroFlag = 1 AND NumLinha >= $(vLimErro))
+                          OR (NumLinha >= $(vLinhaErroN) - 6 AND NumLinha <= $(vLinhaErroN) + 2),
+                          NumLinha & ': ' & Linha), Chr(10), NumLinha)                     AS TrechoErros,
+                Concat(If(NumLinha > $(vTotLinhas) - 40, Linha), Chr(10), NumLinha)        AS FimLog
+            RESIDENT LogTmp;
+
+            DROP TABLE LogTmp;
+        ELSE
+            Concatenate (TaskLog)
+            LOAD '$(vTid)' AS TaskId, 'Não' AS LogDisponivel, '' AS OrigemLog, '' AS ArquivoLog,
+                 '$(vMotivo)' AS MotivoSemLog, '' AS LinhaErro, '' AS TrechoErros, '' AS FimLog
+            AUTOGENERATE 1;
+        END IF
+    END IF
+NEXT i
+
+LEFT JOIN (TasksAtual) LOAD * RESIDENT TaskLog;
+DROP TABLE TaskLog;
+
+///$tab Diagnóstico
+// ---------- Regras de erros conhecidos (a primeira que bater vale) ----------
+// Padroes: curingas separados por ponto e vírgula, em minúsculas.
+Regras:
+LOAD * INLINE [
+Ordem|TipoErro|Padroes|Causa
+1|Arquivo de origem|*cannot open file*;*não é possível abrir o arquivo*;*nao e possivel abrir*;*path not found*;*the system cannot find the file*;*the system cannot find the path*;*could not find file*;*file not found*|O script tentou ler um arquivo (QVD, Excel, CSV) que não existe no caminho ou que a conta de serviço do Qlik não consegue acessar.
+2|Campo inexistente|*field*not found*;*campo*não encontrado*;*unknown field*|O script referencia um campo que não existe mais na origem ou foi renomeado.
+3|Tabela não encontrada|*table*not found*;*tabela*não encontrada*|Um RESIDENT, DROP, JOIN ou STORE usa uma tabela que não existe naquele ponto do script.
+4|Credencial do banco|*login failed*;*falha de logon*;*falha no logon*;*invalid user*;*invalid password*;*invalid credentials*;*senha inválida*;*authentication failed*;*password expired*;*senha expirada*;*ora-01017*;*ora-28001*|A conexão com o banco recusou o usuário ou a senha (senha expirada, usuário bloqueado ou alterado).
+5|Conexão / consulta ao banco|*ora-*;*sql##f*;*sqlstate*;*errorsource:*;*odbc*;*oledb*;*ole db*;*connector reply error*;*sql server*;*could not connect*;*connection refused*;*connection reset*;*connection failed*;*network-related*;*tns:*|A consulta ao banco de dados falhou: banco indisponível, rede, timeout ou erro na própria query.
+6|Tempo esgotado|*timeout*;*timed out*;*tempo limite*;*tempo esgotado*|Uma operação demorou mais que o limite (consulta ao banco, rede ou o timeout da própria task).
+7|Memória|*out of memory*;*outofmemory*;*memória insuficiente*;*not enough memory*;*allocated memory*;*working set*;*insufficient memory*|O motor do Qlik ficou sem memória durante a carga.
+8|Data connection|*data connection*not found*;*data connection*could not be found*;*data connection*não encontrad*;*lib://*not found*;*lib://*could not*;*connection*does not exist*|A conexão lib:// usada no script não existe, foi renomeada ou o dono da task não tem permissão sobre ela.
+9|Permissão|*access is denied*;*access denied*;*acesso negado*;*permission denied*;*not authorized*;*unauthorized*;*forbidden*;* 403*|A conta que executa a carga não tem permissão no recurso acessado (pasta, arquivo, banco ou conexão).
+10|Disco cheio|*no space left*;*not enough space*;*espaço insuficiente*;*disk is full*;*disk full*;*disco cheio*|Não há espaço em disco para gravar QVDs, logs ou o próprio app.
+11|Sintaxe do script|*syntax error*;*erro de sintaxe*;*unexpected token*;*unexpected end*;*unknown statement*;*instrução desconhecida*|Há um erro de sintaxe no script de carga (vírgula, parênteses, aspas ou ponto e vírgula).
+12|QVD corrompido|*not a valid qvd*;*corrupt*;*corrompid*;*bad qvd*|O QVD de origem está incompleto ou corrompido, geralmente porque a carga que o gera falhou no meio.
+13|Execução abortada|*aborted*;*abortad*;*reload was cancelled*;*cancelad*|A recarga foi interrompida, por um usuário, pelo timeout da task ou por reinício de serviço.
+14|Infraestrutura Qlik|*engine*not available*;*engine*unavailable*;*engine*indisponível*;*no available engine*;*no engine*;*node*unavailable*;*scheduler*unable*|O scheduler não conseguiu um engine ou nó disponível para executar a carga.
+15|Erro de script|*general script error*;*erro geral de script*;*execution failed*;*execution of script failed*|O script parou com erro; a instrução logo acima, no log, é a que falhou.
+90|Task pulada||A task foi pulada porque a task da qual ela depende não terminou com sucesso.
+91|Não executou hoje||A última execução não é de hoje: a task não foi disparada.
+92|Não identificado||Nenhum padrão conhecido no log ou nas mensagens da QMC. Veja a linha do erro e use a pergunta pronta para o Claude.
+] (delimiter is '|');
+
+// Texto onde as regras procuram: trecho de erros do log + mensagens da QMC
+LEFT JOIN (TasksAtual)
+LOAD TaskId, Lower(TrechoErros & ' ' & MensagensQMC) AS TextoBusca
+RESIDENT TasksAtual WHERE Situacao = 'Falhou';
+
+DiagMatch:
+LOAD '' AS %TaskDiag, '' AS TipoErroDiag AUTOGENERATE 0;
+
+FOR r = 0 TO NoOfRows('Regras') - 1
+    LET vPadr = Peek('Padroes', $(r), 'Regras');
+    IF Len('$(vPadr)') > 0 THEN
+        LET vListaRegra = Chr(39) & Replace('$(vPadr)', ';', Chr(39) & ',' & Chr(39)) & Chr(39);
+        LET vCat = Peek('TipoErro', $(r), 'Regras');
+        Concatenate (DiagMatch)
+        LOAD TaskId AS %TaskDiag, '$(vCat)' AS TipoErroDiag
+        RESIDENT TasksAtual
+        WHERE Situacao = 'Falhou' AND WildMatch(TextoBusca, $(vListaRegra)) > 0 AND NOT Exists(%TaskDiag, TaskId);
+    END IF
+NEXT r
+
+MapDiag:   MAPPING LOAD %TaskDiag, TipoErroDiag RESIDENT DiagMatch;
+MapCausa:  MAPPING LOAD TipoErro, Causa RESIDENT Regras;
+DROP TABLES DiagMatch, Regras;
+
+// Passos de solução por tipo de erro (ligam ao painel pelo campo TipoErro)
+Solucoes:
+LOAD TipoErro, Passo, Passo & '. ' & Solucao AS PassoSolucao, Solucao INLINE [
+TipoErro|Passo|Solucao
+Arquivo de origem|1|Confira se o arquivo existe no caminho exato mostrado no log, com data de hoje.
+Arquivo de origem|2|Se o arquivo é gerado por outra task ou sistema, veja se esse processo terminou antes desta carga (gatilho “quando a task X terminar”).
+Arquivo de origem|3|Teste o acesso com a conta de serviço do Qlik (não a sua): leitura na pasta e no compartilhamento.
+Arquivo de origem|4|Use conexões lib:// em vez de unidades mapeadas (G:\), que não existem para a conta de serviço.
+Campo inexistente|1|Localize no log o nome do campo e a tabela da instrução que falhou.
+Campo inexistente|2|Compare com a estrutura atual da tabela ou do arquivo de origem (coluna renomeada, removida ou com maiúsculas diferentes).
+Campo inexistente|3|Ajuste o script ou crie um alias; se a coluna pode faltar, trate antes do LOAD.
+Tabela não encontrada|1|Veja se a tabela foi concatenada automaticamente a outra com os mesmos campos (ela some com o nome original). Use NoConcatenate.
+Tabela não encontrada|2|Confira se o LOAD que cria a tabela rodou sem erro e se a ordem das seções está certa.
+Tabela não encontrada|3|Cheque se a tabela foi descartada (DROP) antes do uso.
+Credencial do banco|1|Abra a conexão no Data load editor ou em QMC > Data connections e teste com as credenciais atuais.
+Credencial do banco|2|Peça ao DBA para ver se o usuário está bloqueado ou se a senha expirou; atualize a senha na data connection.
+Credencial do banco|3|Se usa autenticação do Windows, confirme que a conta de serviço do Qlik tem acesso ao banco.
+Conexão / consulta ao banco|1|Leia a mensagem do banco no log (ErrorMsg, ORA- ou SQLSTATE): ela diz se é conexão, permissão ou sintaxe.
+Conexão / consulta ao banco|2|Teste a conexão pela QMC ou pelo Data load editor.
+Conexão / consulta ao banco|3|Rode a query direto no banco para ver se ainda funciona (tabela ou coluna alterada, permissão retirada).
+Conexão / consulta ao banco|4|Se for intermitente, veja a janela de manutenção do banco e configure retentativas na task.
+Tempo esgotado|1|Veja no log qual instrução estava rodando quando estourou.
+Tempo esgotado|2|Otimize a consulta (carga incremental, filtros, índices) ou aumente o timeout do driver.
+Tempo esgotado|3|Em QMC > Tasks > Execution, confira o “Task session timeout”.
+Tempo esgotado|4|Evite que esta task rode junto com outras cargas pesadas.
+Memória|1|Veja no log a tabela que estava carregando; joins sem chave correta multiplicam linhas.
+Memória|2|Reduza colunas e linhas (carga incremental, só os campos usados).
+Memória|3|Verifique o uso de memória do servidor no horário e os limites de working set do Engine na QMC.
+Memória|4|Distribua as cargas pesadas em horários diferentes.
+Data connection|1|Confira em QMC > Data connections se o nome está exatamente igual ao do script.
+Data connection|2|Verifique as regras de segurança: quem executa a task precisa de leitura na conexão.
+Data connection|3|Se a conexão foi recriada, ajuste o nome no script.
+Permissão|1|Identifique no log qual recurso foi negado.
+Permissão|2|Dê permissão à conta de serviço do Qlik (ou ao dono da task) nesse recurso.
+Permissão|3|Confira as regras de segurança da QMC para data connections.
+Disco cheio|1|Libere espaço no compartilhamento do Qlik (logs antigos, QVDs obsoletos).
+Disco cheio|2|Monitore o espaço livre do servidor e do compartilhamento.
+Sintaxe do script|1|Abra o app no Data load editor e use o depurador para achar a linha.
+Sintaxe do script|2|Veja se alguém editou o script recentemente ou se uma variável vazia gerou um SQL inválido.
+QVD corrompido|1|Rode de novo a task que gera esse QVD e confira se terminou com sucesso.
+QVD corrompido|2|Garanta que esta task só comece quando a geradora terminar.
+Execução abortada|1|Veja no histórico da task na QMC quem ou qual evento abortou.
+Execução abortada|2|Se foi o timeout, revise o “Task session timeout” e o tempo normal da carga.
+Execução abortada|3|Confira se os serviços do Qlik foram reiniciados no horário.
+Infraestrutura Qlik|1|Confira em QMC > Nodes e Service cluster se os serviços estão rodando.
+Infraestrutura Qlik|2|Veja os logs do Scheduler e do Engine no horário da falha.
+Infraestrutura Qlik|3|Reexecute a task quando o nó estiver disponível.
+Erro de script|1|Leia as linhas imediatamente anteriores ao erro no log para achar a instrução.
+Erro de script|2|Abra o app e rode a carga no Data load editor para reproduzir.
+Task pulada|1|Resolva primeiro a falha da task anterior na cadeia.
+Task pulada|2|Depois reexecute esta task na QMC ou aguarde o próximo gatilho.
+Não executou hoje|1|Em QMC > Tasks, veja se a task e o gatilho estão habilitados.
+Não executou hoje|2|Se o gatilho depende de outra task, veja se a anterior falhou.
+Não executou hoje|3|Confira se o serviço Qlik Sense Scheduler estava rodando no horário.
+Não identificado|1|Leia o log ao redor da linha do erro.
+Não identificado|2|Se o log não estiver disponível, baixe-o na QMC (Tasks > histórico > Download script log) e salve em LogsAnexados com o ID ou o nome da task; a próxima recarga usa esse arquivo.
+Não identificado|3|Copie a pergunta pronta e cole numa conversa no claude.ai.
+] (delimiter is '|');
+
+///$tab Dia
+// ---------- Resultado do dia: uma linha por task ----------
+LET vHoje = Num(Today(1));
+
+TasksHoje:
+LOAD
+    *,
+    // Pergunta pronta para colar no claude.ai (opção gratuita)
+    'Cuido das cargas do Qlik Sense Enterprise on Windows. ' &
+    If(Situacao = 'Falhou', 'Uma task de recarga falhou.', If(Situacao = 'Pulada', 'Uma task de recarga foi pulada.', 'Uma task de recarga não executou hoje.')) &
+    ' Me ajude a entender a causa e como resolver.' & Chr(10) & Chr(10) &
+    'Task: ' & Task & Chr(10) &
+    'App: ' & App & If(Len(Stream), ' (stream ' & Stream & ')') & Chr(10) &
+    'Status na QMC: ' & StatusQMC & Chr(10) &
+    'Início: ' & If(Len(Inicio), Timestamp(Inicio, 'DD/MM/YYYY hh:mm'), '—') & Chr(10) &
+    If(Len(MensagensQMC), 'Mensagens da QMC: ' & MensagensQMC & Chr(10)) &
+    'Pré-diagnóstico automático: ' & TipoErro & ' — ' & Causa & Chr(10) & Chr(10) &
+    If(LogDisponivel = 'Sim',
+       'Trecho do log da recarga (linhas com erro, com o número da linha, e o final do log):' & Chr(10) &
+       '```' & Chr(10) & TrechoErros & Chr(10) & '--- final do log ---' & Chr(10) & FimLog & Chr(10) & '```',
+       If(Situacao = 'Falhou', 'O log desta execução não está disponível (' & MotivoSemLog & ').', '')) & Chr(10) & Chr(10) &
+    'Responda em português:' & Chr(10) &
+    '1. Qual é a causa mais provável? Cite a linha do log que mostra isso.' & Chr(10) &
+    '2. Quais passos concretos devo seguir para resolver (no script, na QMC, no banco ou no servidor)?' & Chr(10) &
+    '3. Como evitar que aconteça de novo?' & Chr(10) &
+    'Se faltar informação para ter certeza, diga o que devo verificar.'                         AS PerguntaClaude;
+LOAD
+    *,
+    ApplyMap('MapCausa', TipoErro, '')                                                         AS Causa;
+LOAD
+    Date($(vHoje))                                                                             AS Data,
+    Date($(vHoje), 'YYYY-MM-DD') & '|' & TaskId                                                AS %ChaveTask,
+    TaskId, Task, App, Stream, Habilitada, ModificadaPor,
+    StatusCodigo, StatusQMC, Situacao, Inicio, Fim, DuracaoSeg,
+    Interval(DuracaoSeg / 86400, 'hh:mm:ss')                                                   AS Duracao,
+    RodouHoje, MensagensQMC,
+    If(Situacao = 'Falhou', LogDisponivel)                                                     AS LogDisponivel,
+    OrigemLog, ArquivoLog, MotivoSemLog, LinhaErro, TrechoErros, FimLog,
+    If(Situacao = 'Falhou', ApplyMap('MapDiag', TaskId, 'Não identificado'),
+       If(Situacao = 'Pulada', 'Task pulada',
+       If(Situacao = 'Não rodou hoje', 'Não executou hoje', 'Sem erro')))                      AS TipoErro,
+    If(Match(Situacao, 'Falhou', 'Não rodou hoje', 'Pulada'), 1, 0)                            AS FlagProblema,
+    If(Situacao = 'Falhou', 1, 0)                                                              AS FlagFalha,
+    If(Situacao = 'Falhou' AND LogDisponivel = 'Não', 1, 0)                                    AS FlagSemLog
+RESIDENT TasksAtual;
+
+DROP TABLE TasksAtual;
+
+///$tab Histórico
+// ---------- Junta com os dias anteriores e grava o histórico ----------
+Tasks:
+NoConcatenate LOAD * RESIDENT TasksHoje;
+DROP TABLE TasksHoje;
+
+IF Not IsNull(QvdCreateTime('$(vPastaMonitor)/Historico_Tasks.qvd')) THEN
+    Concatenate (Tasks)
+    LOAD * FROM [$(vPastaMonitor)/Historico_Tasks.qvd] (qvd)
+    WHERE Data <> $(vHoje) AND Data >= $(vHoje) - $(vDiasHistorico);
+END IF
+STORE Tasks INTO [$(vPastaMonitor)/Historico_Tasks.qvd] (qvd);
+
+// Uma linha por dia verificado
+ExecTmp:
+LOAD
+    Data,
+    If(Data = $(vHoje), Now(1), Max(Inicio))       AS VerificadoEm,
+    Count(DISTINCT TaskId)                         AS TotalTasks,
+    Sum(FlagProblema)                              AS ProblemasDia,
+    Sum(FlagFalha)                                 AS FalhasDia,
+    Sum(If(Situacao = 'Não rodou hoje', 1, 0))     AS NaoRodaramDia,
+    Sum(If(Situacao = 'Pulada', 1, 0))             AS PuladasDia,
+    Sum(FlagSemLog)                                AS FalhasSemLogDia
+RESIDENT Tasks GROUP BY Data;
+
+// mantém o horário real das verificações anteriores
+IF Not IsNull(QvdCreateTime('$(vPastaMonitor)/Historico_Execucoes.qvd')) THEN
+    MapVerificado:
+    MAPPING LOAD Data, VerificadoEm FROM [$(vPastaMonitor)/Historico_Execucoes.qvd] (qvd);
+ELSE
+    MapVerificado:
+    MAPPING LOAD 0 AS A, 0 AS B AUTOGENERATE 1;
+END IF
+
+Execucoes:
+NoConcatenate
+LOAD
+    Data,
+    Timestamp(If(Data = $(vHoje), VerificadoEm, ApplyMap('MapVerificado', Data, VerificadoEm)))  AS VerificadoEm,
+    TotalTasks, ProblemasDia, FalhasDia, NaoRodaramDia, PuladasDia, FalhasSemLogDia,
+    If(Data = $(vHoje), 'Sim', 'Não')                                                               AS UltimaVerificacao
+RESIDENT ExecTmp;
+DROP TABLE ExecTmp;
+STORE Execucoes INTO [$(vPastaMonitor)/Historico_Execucoes.qvd] (qvd);
+
+///$tab Variáveis
+// Variáveis para o painel e para o assunto e o corpo do e-mail do NPrinting.
+LET vUltimaData   = Date($(vHoje), 'DD/MM/YYYY');
+SET vProblemas    = =Sum({<UltimaVerificacao={'Sim'}>} FlagProblema);
+SET vFalhas       = =Sum({<UltimaVerificacao={'Sim'}>} FlagFalha);
+SET vFalhasSemLog = =Sum({<UltimaVerificacao={'Sim'}>} FlagSemLog);
+SET vTotalTasks   = =Count({<UltimaVerificacao={'Sim'}>} DISTINCT TaskId);
+SET vVerificadoEm = =Timestamp(Max({<UltimaVerificacao={'Sim'}>} VerificadoEm), 'DD/MM/YYYY hh:mm');
+SET vAssunto      = =If(Max({<UltimaVerificacao={'Sim'}>} Data) <> Today(), 'Cargas Qlik: o app Monitor de cargas não recarregou hoje',
+                     If(Sum({<UltimaVerificacao={'Sim'}>} FlagProblema) = 0,
+                       'Cargas Qlik ' & Date(Max({<UltimaVerificacao={'Sim'}>} Data), 'DD/MM') & ': todas as tasks rodaram com sucesso',
+                       'Cargas Qlik ' & Date(Max({<UltimaVerificacao={'Sim'}>} Data), 'DD/MM') & ': ' & Sum({<UltimaVerificacao={'Sim'}>} FlagProblema) & ' task(s) precisam de atenção'));
+SET vRecarregouHoje = =If(Max({<UltimaVerificacao={'Sim'}>} Data) = Today(), 'Sim', 'Não');
+
+// limpeza de variáveis de trabalho
+LET i = Null(); LET r = Null(); LET vTid = Null(); LET vAppId = Null(); LET vNo = Null(); LET vInicio = Null();
+LET vLocal = Null(); LET vSeguro = Null(); LET vArq = Null(); LET vOrigem = Null(); LET vMotivo = Null();
+LET vMaisRecente = Null(); LET vCandidato = Null(); LET vDir = Null(); LET vF = Null(); LET vTotLinhas = Null();
+LET vLinhaErroN = Null(); LET vLimErro = Null(); LET vQtdErro = Null(); LET vPadroesErro = Null(); LET vPadr = Null(); LET vListaRegra = Null(); LET vCat = Null();
+LET vNomeLista = Null(); LET vExcluirLista = Null(); LET vMinTags = Null();
