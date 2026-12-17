@@ -1,11 +1,14 @@
-# Gera a release quando uma tag vX.Y.Z é enviada ao GitHub.
+# Compila e anexa os arquivos à release.
+# Dispara quando uma release é publicada na página do GitHub (tag vX.Y.Z igual à VERSAO do código)
+# ou à mão, em Actions > Release > Run workflow (cria a release v<VERSAO> sozinho).
 # Produz: QlikMonitor.exe (compilado), qlik_monitor.pyw (roda com o Python instalado)
 # e os pacotes .zip. O app usa esses arquivos para se atualizar sozinho.
 name: Release
 
 on:
-  push:
-    tags: ["v*"]
+  release:
+    types: [published]
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -26,12 +29,14 @@ jobs:
       - name: Gerar o qlik_monitor.pyw
         run: python tools/build.py
 
-      - name: Conferir se a versão do código é a da tag
+      - name: Conferir se a versão do código é a da release
         run: |
-          $tag = "${{ github.ref_name }}".TrimStart("v")
           $v = python tools/versao.py
-          if ($v -ne $tag) { throw "VERSAO no código ($v) é diferente da tag ($tag). Atualize VERSAO em python/qlik_monitor_src.py." }
+          $tag = "${{ github.event.release.tag_name }}"
+          if (-not $tag) { $tag = "v$v" }
+          if ($tag.TrimStart("v") -ne $v) { throw "A release $tag não bate com a VERSAO do código ($v). Use a tag v$v ou atualize VERSAO em python/qlik_monitor_src.py." }
           "VERSAO=$v" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "TAG=$tag" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       - name: Testes
         run: python tests/test_unitarios.py
@@ -61,14 +66,15 @@ jobs:
           Compress-Archive -Path pacote/MonitorCargasQlik -DestinationPath "MonitorCargasQlik-app-qlik-$env:VERSAO.zip"
           python tools/notas_release.py $env:VERSAO | Out-File -FilePath notas.md -Encoding utf8
 
-      - name: Publicar a release
+      - name: Anexar os arquivos à release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "${{ github.ref_name }}" `
-            dist/QlikMonitor.exe `
-            python/qlik_monitor.pyw `
-            "QlikMonitor-python-$env:VERSAO.zip" `
-            "MonitorCargasQlik-app-qlik-$env:VERSAO.zip" `
-            --title "Monitor de cargas Qlik $env:VERSAO" `
-            --notes-file notas.md
+          $arquivos = @("dist/QlikMonitor.exe", "python/qlik_monitor.pyw", "QlikMonitor-python-$env:VERSAO.zip", "MonitorCargasQlik-app-qlik-$env:VERSAO.zip")
+          gh release view $env:TAG *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $env:TAG @arquivos --clobber
+            gh release edit $env:TAG --title "Monitor de cargas Qlik $env:VERSAO" --notes-file notas.md
+          } else {
+            gh release create $env:TAG @arquivos --target "${{ github.sha }}" --title "Monitor de cargas Qlik $env:VERSAO" --notes-file notas.md
+          }

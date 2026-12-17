@@ -73,9 +73,10 @@ python tools/build.py
 
 1. Mude `VERSAO` em `python/qlik_monitor_src.py` (ex.: `3.6.0`) e rode `python tools/build.py`.
 2. Escreva as novidades em `CHANGELOG.md`, numa seção `## 3.6.0`.
-3. Faça o commit e envie uma tag com a mesma versão: `git tag v3.6.0 && git push origin v3.6.0`.
+3. Faça o commit e envie para a `main`.
+4. No GitHub, abra **Releases > Draft a new release**. Em **Choose a tag**, digite `v3.6.0` e escolha **Create new tag on publish**. Deixe o alvo na `main` e clique em **Publish release**.
 
-O GitHub Actions roda os testes, compila o `QlikMonitor.exe`, confere se ele abre e publica a release com o `.exe`, o `.pyw` e os pacotes. Quem já usa o monitor recebe a versão nova ao abrir.
+O GitHub Actions roda os testes, compila o `QlikMonitor.exe`, confere se ele abre e anexa à release o `.exe`, o `.pyw` e os pacotes, com as notas tiradas do `CHANGELOG.md`. Leva uns 5 minutos. Outra forma: **Actions > Release > Run workflow** na `main`, que cria a release `v<VERSAO>` sozinho. Quem já usa o monitor recebe a versão nova ao abrir.
 
 ### Testes
 
