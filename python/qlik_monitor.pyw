@@ -44,7 +44,7 @@ import webbrowser
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSAO = "3.5.1"
+VERSAO = "3.5.2"
 REPO_GITHUB = "gupcampos/Qlik-monitor"
 CONGELADO = bool(getattr(sys, "frozen", False))  # True quando roda como QlikMonitor.exe
 WINDOWS = os.name == "nt"
@@ -1554,6 +1554,26 @@ def enviar_email(cfg, assunto, html_corpo, texto, anexos=()):
     etapa = ["conexão"]
     ultima = [""]
 
+    def autenticar(srv, usuario, senha_):
+        """Faz o login com um único método.
+
+        O smtplib tenta vários métodos em sequência. O Gmail fecha a conexão depois de uma
+        senha recusada, e a segunda tentativa escondia a mensagem real ("senha não aceita").
+        """
+        if not srv.has_extn("auth"):
+            raise Erro("o servidor de e-mail não pede login nesta porta; deixe usuário e senha em branco ou confira a segurança")
+        metodos = (srv.esmtp_features.get("auth") or "").upper().split()
+        srv.user, srv.password = usuario, senha_
+        try:
+            if "PLAIN" in metodos:
+                srv.auth("PLAIN", srv.auth_plain)
+            elif "LOGIN" in metodos:
+                srv.auth("LOGIN", srv.auth_login, initial_response_ok=False)
+            else:
+                srv.login(usuario, senha_)
+        except UnicodeEncodeError:
+            raise Erro("a senha ou o usuário do e-mail têm caracteres especiais (acentos) que o login SMTP não aceita")
+
     def apresentar(srv):
         etapa[0] = "apresentação (EHLO %s)" % nome
         cod, resp = srv.ehlo()
@@ -1574,7 +1594,7 @@ def enviar_email(cfg, assunto, html_corpo, texto, anexos=()):
                 apresentar(srv)
             if e["usuario"] and senha:
                 etapa[0] = "login"
-                srv.login(e["usuario"], senha)
+                autenticar(srv, e["usuario"], senha)
             etapa[0] = "envio da mensagem"
             srv.send_message(msg)
     except Erro:
@@ -1583,7 +1603,15 @@ def enviar_email(cfg, assunto, html_corpo, texto, anexos=()):
         raise Erro("o servidor de e-mail %s:%d encerrou a conexão na etapa de %s%s" % (
             e["servidor"], e["porta"], etapa[0], (" (última resposta: %s)" % ultima[0]) if ultima[0] else ""))
     except smtplib.SMTPAuthenticationError as x:
-        raise Erro("o servidor de e-mail recusou o usuário ou a senha (código %s)" % x.smtp_code)
+        detalhe = x.smtp_error.decode("utf-8", "replace") if isinstance(x.smtp_error, bytes) else str(x.smtp_error)
+        detalhe = re.sub(r"\s+", " ", detalhe).strip()
+        dica = ""
+        if "gmail" in e["servidor"].lower() or "google" in e["servidor"].lower():
+            dica = (". No Gmail/Google Workspace use uma senha de app (myaccount.google.com/apppasswords, "
+                    "com a verificação em duas etapas ligada), não a senha normal da conta")
+        elif "office365" in e["servidor"].lower() or "outlook" in e["servidor"].lower():
+            dica = ". No Microsoft 365 o administrador precisa liberar o “SMTP autenticado” para essa caixa"
+        raise Erro("o servidor de e-mail recusou o usuário ou a senha (%s %s)%s" % (x.smtp_code, detalhe, dica))
     except smtplib.SMTPRecipientsRefused:
         raise Erro("o servidor de e-mail recusou os destinatários: %s" % msg["To"])
     except smtplib.SMTPNotSupportedError as x:

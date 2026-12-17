@@ -138,7 +138,9 @@ class SMTPHandler(socketserver.StreamRequestHandler):
                     autenticado = True
                     self.w("235 ok")
                 else:
-                    self.w("535 credenciais inválidas")
+                    self.w("535-5.7.8 Username and Password not accepted. For more information, go to")
+                    self.w("535 5.7.8  https://support.google.com/mail/?p=BadCredentials xyz - gsmtp")
+                    return  # como o Gmail: depois da senha recusada, fecha a conexão
             elif cmd in ("MAIL", "RCPT"):
                 self.w("250 ok" if autenticado else "530 autenticação necessária")
             elif cmd == "DATA":
@@ -202,7 +204,7 @@ def _():
             qm.email_teste(cfg)
             raise AssertionError("senha errada passou")
         except qm.Erro as e:
-            assert "recusou o usuário ou a senha" in str(e)
+            assert "recusou o usuário ou a senha" in str(e) and "Username and Password not accepted" in str(e), str(e)
         # STARTTLS num servidor que não oferece
         try:
             qm.email_teste(cfg_email(srv.server_address[1], seguranca="starttls"))
