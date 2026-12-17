@@ -16,6 +16,9 @@ permissions:
 jobs:
   release:
     runs-on: windows-latest
+    env:
+      PYTHONUTF8: "1"          # o Python do Windows grava em cp1252 por padrão; sem isto os acentos das notas quebram
+      PYTHONIOENCODING: "utf-8"
     defaults:
       run:
         shell: pwsh
