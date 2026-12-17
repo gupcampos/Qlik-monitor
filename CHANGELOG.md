@@ -1,5 +1,9 @@
 # Histórico de versões
 
+## 3.5.2
+
+- **Mensagem certa quando o servidor de e-mail recusa a senha.** O Gmail fecha a conexão logo depois de recusar a senha, e o app mostrava só "encerrou a conexão na etapa de login". Agora aparece a resposta do servidor, por exemplo "Username and Password not accepted". No caso do Gmail/Google Workspace, a mensagem lembra de usar uma senha de app.
+
 ## 3.5.1
 
 - **Correção do envio de e-mail.** Em alguns computadores o servidor de e-mail (o Gmail, por exemplo) encerrava a conexão logo no começo e aparecia só "Connection unexpectedly closed". A causa era o nome do computador, que o programa manda ao servidor e às vezes saía num formato recusado. Agora o nome vai sempre num formato aceito.
