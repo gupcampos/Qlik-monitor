@@ -1,0 +1,74 @@
+# Gera a release quando uma tag vX.Y.Z é enviada ao GitHub.
+# Produz: QlikMonitor.exe (compilado), qlik_monitor.pyw (roda com o Python instalado)
+# e os pacotes .zip. O app usa esses arquivos para se atualizar sozinho.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Gerar o qlik_monitor.pyw
+        run: python tools/build.py
+
+      - name: Conferir se a versão do código é a da tag
+        run: |
+          $tag = "${{ github.ref_name }}".TrimStart("v")
+          $v = python tools/versao.py
+          if ($v -ne $tag) { throw "VERSAO no código ($v) é diferente da tag ($tag). Atualize VERSAO em python/qlik_monitor_src.py." }
+          "VERSAO=$v" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Testes
+        run: python tests/test_unitarios.py
+
+      - name: Compilar o QlikMonitor.exe
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install "pyinstaller==6.11.1"
+          New-Item -ItemType Directory -Force -Path build | Out-Null
+          python tools/versao_exe.py | Out-File -FilePath build/versao.txt -Encoding utf8
+          python -m PyInstaller --onefile --windowed --noupx --clean --name QlikMonitor --version-file build/versao.txt python/qlik_monitor.pyw
+
+      - name: Conferir se o .exe abre
+        run: |
+          $saida = Join-Path $env:RUNNER_TEMP "versao-exe.txt"
+          $p = Start-Process -FilePath dist/QlikMonitor.exe -ArgumentList "--versao", "`"$saida`"" -PassThru -Wait
+          $lida = (Get-Content $saida -Raw).Trim()
+          if ($lida -ne $env:VERSAO) { throw "o .exe informou a versão '$lida', esperado '$env:VERSAO'" }
+          "O .exe abriu e informou a versão $lida."
+
+      - name: Montar os pacotes
+        run: |
+          New-Item -ItemType Directory -Force -Path pacote/QlikMonitor, pacote/MonitorCargasQlik | Out-Null
+          Copy-Item python/qlik_monitor.pyw, "python/Abrir Monitor Qlik.bat", python/LEIA-ME.txt pacote/QlikMonitor/
+          Copy-Item qlik/MonitorCargasQlik.qvs, docs/APP_QLIK.md, docs/NPRINTING.md pacote/MonitorCargasQlik/
+          Compress-Archive -Path pacote/QlikMonitor -DestinationPath "QlikMonitor-python-$env:VERSAO.zip"
+          Compress-Archive -Path pacote/MonitorCargasQlik -DestinationPath "MonitorCargasQlik-app-qlik-$env:VERSAO.zip"
+          python tools/notas_release.py $env:VERSAO | Out-File -FilePath notas.md -Encoding utf8
+
+      - name: Publicar a release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${{ github.ref_name }}" `
+            dist/QlikMonitor.exe `
+            python/qlik_monitor.pyw `
+            "QlikMonitor-python-$env:VERSAO.zip" `
+            "MonitorCargasQlik-app-qlik-$env:VERSAO.zip" `
+            --title "Monitor de cargas Qlik $env:VERSAO" `
+            --notes-file notas.md

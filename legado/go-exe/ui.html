@@ -124,6 +124,10 @@ fieldset{border:0;padding:0;margin:0 0 12px}legend{font-size:13px;color:var(--mu
 .modal{position:fixed;inset:0;background:rgba(0,0,0,.45);display:grid;place-items:center;z-index:8;padding:20px}
 .modal>div{background:var(--panel);border-radius:12px;padding:22px;width:min(760px,100%);max-height:90vh;display:flex;flex-direction:column;gap:12px}
 .modal h2{font-size:22px}.modal ol{margin:0;padding-left:20px}.modal textarea{min-height:220px;flex:1;margin:0}
+.upd{display:flex;flex-wrap:wrap;gap:10px 16px;align-items:center;background:var(--ink);color:var(--panel);border-radius:10px;padding:12px 16px;margin-top:18px}
+.upd b{font-size:15px}.upd .note{color:var(--panel);opacity:.75}.upd button{background:var(--red);border-color:var(--red);color:#fff}.upd button.ghost{background:transparent;border-color:var(--panel);color:var(--panel)}
+.notas{white-space:pre-wrap;font-size:14px;max-height:300px;overflow:auto;background:var(--bg);border-radius:6px;padding:10px 12px;margin:0}
+.toggle{display:flex;gap:10px;align-items:center;font-size:15px;color:var(--ink);margin:0 0 12px;cursor:pointer}.toggle input{width:20px;height:20px;margin:0;accent-color:var(--red)}
 .toast{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:var(--ink);color:var(--panel);padding:10px 18px;border-radius:8px;font-size:14px;z-index:9}
 </style>
 </head>
@@ -142,6 +146,7 @@ fieldset{border:0;padding:0;margin:0 0 12px}legend{font-size:13px;color:var(--mu
 </div></header>
 
 <main class="wrap" id="v-painel">
+  <div id="upd" class="upd hidden" role="status"></div>
   <div id="welcome" class="card empty hidden" style="margin-top:22px">
     <h2>Vamos configurar</h2>
     <p class="note" style="font-size:15px;max-width:52ch;margin:0 auto 18px">Informe o endereço da QMC, o seu usuário do Qlik e quais tasks devem ser verificadas todo dia. Leva um minuto.</p>
@@ -179,7 +184,9 @@ fieldset{border:0;padding:0;margin:0 0 12px}legend{font-size:13px;color:var(--mu
         <div class="field"><label for="cTimeout">Tempo máximo para baixar cada log (segundos)</label><input id="cTimeout" type="number" min="10" max="900" step="5" value="60"></div>
       </div>
       <p class="note" style="margin:0 0 12px">Se o download passar desse tempo, ele é cancelado e a task fica como “Log indisponível”; dá para anexar o log depois.</p>
-      <div class="acts"><button id="btnCfg">Salvar conexão</button></div>
+      <div class="field"><label for="cPastaQlik">Pasta compartilhada para o Qlik Sense / NPrinting (opcional)</label><input id="cPastaQlik" placeholder="\\servidor\QlikMonitor" autocomplete="off"></div>
+      <p class="note" style="margin:0 0 12px">A cada verificação, o monitor grava ali três tabelas CSV (execuções, tasks e soluções) para um app do Qlik Sense, que o NPrinting usa para mandar o relatório por e-mail. O servidor do Qlik precisa conseguir ler essa pasta.</p>
+      <div class="acts"><button id="btnCfg">Salvar conexão</button><button class="ghost" id="btnExport">Exportar dados para o Qlik agora</button></div>
     </section>
     <section class="card">
       <h2>Usuário do Qlik</h2>
@@ -231,6 +238,42 @@ fieldset{border:0;padding:0;margin:0 0 12px}legend{font-size:13px;color:var(--mu
     <div class="acts" style="margin-top:16px;align-items:center"><button id="btnSel">Salvar seleção</button><span class="note" id="selMsg"></span></div>
     <datalist id="dlTags"></datalist><datalist id="dlApps"></datalist><datalist id="dlStreams"></datalist><datalist id="dlProps"></datalist><div id="dlVals"></div>
   </section>
+
+  <div class="page" style="padding-bottom:0">
+    <section class="card">
+      <h2>E-mail do relatório</h2>
+      <p class="lead">O próprio monitor manda o relatório depois da verificação agendada, com as tasks com problema no corpo do e-mail e o relatório completo em anexo. Se a verificação não conseguir rodar, ele avisa por e-mail também.</p>
+      <label class="toggle"><input type="checkbox" id="eAtivo"> Enviar o relatório por e-mail</label>
+      <div class="grid2">
+        <div class="field"><label for="eServ">Servidor SMTP</label><input id="eServ" placeholder="smtp.empresa.com.br" autocomplete="off"></div>
+        <div class="grid2" style="gap:12px">
+          <div class="field"><label for="ePorta">Porta</label><input id="ePorta" type="number" min="1" max="65535" value="587"></div>
+          <div class="field"><label for="eSeg">Segurança</label><select id="eSeg"><option value="starttls">STARTTLS</option><option value="ssl">SSL/TLS</option><option value="nenhuma">Nenhuma</option></select></div>
+        </div>
+      </div>
+      <div class="grid2">
+        <div class="field"><label for="eUser">Usuário do e-mail (se o servidor pedir login)</label><input id="eUser" autocomplete="off" placeholder="monitor@empresa.com.br"></div>
+        <div class="field"><label for="ePass">Senha do e-mail</label><input id="ePass" type="password" autocomplete="new-password"></div>
+      </div>
+      <div class="field"><label for="eDe">Remetente</label><input id="eDe" autocomplete="off" placeholder="Monitor Qlik &lt;monitor@empresa.com.br&gt;"></div>
+      <div class="field"><label for="ePara">Destinatários (separe por vírgula ou ponto e vírgula)</label><input id="ePara" autocomplete="off" placeholder="equipe-bi@empresa.com.br; gestor@empresa.com.br"></div>
+      <div class="field"><label for="eQuando">Quando enviar</label><select id="eQuando"><option value="problemas">Só quando alguma task tiver problema</option><option value="sempre">Todo dia, mesmo com tudo certo</option></select></div>
+      <label class="toggle"><input type="checkbox" id="eManual"> Enviar também quando eu clicar em “Verificar agora”</label>
+      <label class="toggle"><input type="checkbox" id="eAnexo" checked> Anexar o relatório completo (HTML)</label>
+      <label class="toggle"><input type="checkbox" id="eCert" checked> Validar o certificado do servidor de e-mail</label>
+      <div class="acts"><button id="btnEmail">Salvar e-mail</button><button class="ghost" id="btnEmailTeste">Enviar e-mail de teste</button><button class="ghost hidden" id="btnEmailRemSenha">Remover senha do e-mail</button></div>
+      <div id="emailOut"></div>
+    </section>
+    <section class="card">
+      <h2>Atualizações</h2>
+      <p class="lead">As versões novas são publicadas no GitHub. O monitor confere ao abrir e, com um clique, baixa a versão nova, troca o arquivo e reabre. A versão anterior fica guardada ao lado, com o nome terminando em “.anterior”.</p>
+      <p style="margin:0 0 12px">Versão instalada: <b id="uVer"></b> <span class="note" id="uTipo"></span></p>
+      <label class="toggle"><input type="checkbox" id="uAoAbrir" checked> Procurar versão nova ao abrir</label>
+      <label class="toggle"><input type="checkbox" id="uAuto"> Atualizar sozinho antes da verificação agendada</label>
+      <div class="acts"><button class="ghost" id="btnUpdCheck">Procurar agora</button></div>
+      <div id="updOut"></div>
+    </section>
+  </div>
 
   <div class="page">
     <section class="card">
@@ -291,8 +334,9 @@ async function loadEstado(){
   S.st=await api('/api/estado');const c=S.st.config;
   $('#sub').textContent=c?`QMC ${c.servidor} · ${S.st.filtroDesc||''}${S.st.usuario?' · '+S.st.usuario:''}`:'Ainda não configurado';
   $('#verInfo').textContent='Versão '+S.st.versao;
-  if(c){$('#cServ').value=c.servidor;$('#cPasta').value=c.pasta;$('#cTimeout').value=c.timeoutLog||60}else if(!$('#cPasta').value)$('#cPasta').value='C:\\QlikMonitor';
+  if(c){$('#cServ').value=c.servidor;$('#cPasta').value=c.pasta;$('#cTimeout').value=c.timeoutLog||60;$('#cPastaQlik').value=c.pastaQlik||''}else if(!$('#cPasta').value)$('#cPasta').value='C:\\QlikMonitor';
   if(S.st.usuario)$('#cUser').value=S.st.usuario;
+  fillEmail();fillUpd();
   $('#cPass').placeholder=S.st.usuario?'(mantém a senha salva)':'';
   $('#cKey').placeholder=S.st.temChave?'(chave salva — deixe vazio para manter)':'sk-ant-…';
   $('#btnRemKey').classList.toggle('hidden',!S.st.temChave);
@@ -364,7 +408,7 @@ function renderRO(){
    ${brkHTML(ts)}
    ${errBanner()}
    <div class="row"><div><label for="daySel">Dia</label><select id="daySel">${dias.map(x=>`<option value="${esc(x)}"${x===S.sel?' selected':''}>${esc(fmtDay(x,S.st.hoje))}</option>`).join('')}</select></div>
-   <button class="ghost" data-act="rel">Abrir relatório</button><button class="ghost" data-act="pasta">Abrir pasta</button></div>`;
+   <button class="ghost" data-act="rel">Abrir relatório</button><button class="ghost" data-act="pasta">Abrir pasta</button>${S.st.config&&S.st.config.email&&S.st.config.email.servidor?'<button class="ghost" data-act="mail">Enviar por e-mail</button>':''}</div>`;
   $('#daySel').onchange=e=>loadDia(e.target.value);
 }
 function brkHTML(ts){
@@ -417,6 +461,9 @@ document.addEventListener('click',async e=>{
   else if(a==='rel')api('/api/abrir?o=relatorio&data='+encodeURIComponent(S.sel),{}).catch(err=>toast(err.message));
   else if(a==='pasta')api('/api/abrir?o=pasta',{}).catch(err=>toast(err.message));
   else if(a==='retry')verificar();
+  else if(a==='mail'){b.disabled=true;try{const r=await api('/api/email-enviar?data='+encodeURIComponent(S.sel),{});toast('Relatório enviado para '+r.para.join(', '))}catch(err){toast(err.message)}b.disabled=false}
+  else if(a==='upd')atualizar();
+  else if(a==='notas')verNotas();
   else if(a==='cancel'){b.disabled=true;b.textContent='Cancelando…';api('/api/cancelar',{}).catch(()=>{})}
   else if(a==='ask'){b.disabled=true;try{const r=await api(`/api/pergunta?data=${encodeURIComponent(S.sel)}&id=${encodeURIComponent(id)}`);perguntar(r.texto)}catch(err){toast(err.message)}b.disabled=false}
   else if(a==='askAv'){if(S.avPergunta)perguntar(S.avPergunta)}
@@ -489,7 +536,8 @@ $('#btnAnalisar').onclick=async()=>{
 };
 
 /* ---------- configuração ---------- */
-$('#btnCfg').onclick=async()=>{const c=S.st.config||{};try{await api('/api/config',{servidor:$('#cServ').value,pasta:$('#cPasta').value,timeoutLog:+$('#cTimeout').value||60,tag:c.tag||'',filtro:c.filtro||F});toast('Conexão salva');await loadEstado();if(S.st.usuario&&!CAT)loadCat()}catch(e){toast(e.message)}};
+$('#btnCfg').onclick=async()=>{const c=S.st.config||{};try{await api('/api/config',{servidor:$('#cServ').value,pasta:$('#cPasta').value,timeoutLog:+$('#cTimeout').value||60,pastaQlik:$('#cPastaQlik').value.trim(),tag:c.tag||'',filtro:c.filtro||F});toast('Conexão salva');await loadEstado();if(S.st.usuario&&!CAT)loadCat()}catch(e){toast(e.message)}};
+$('#btnExport').onclick=async()=>{const b=$('#btnExport');b.disabled=true;try{const r=await api('/api/exportar',{});toast('Exportado ('+r.dias+' dia(s)) para: '+r.pastas.join(' e '))}catch(e){toast(e.message)}b.disabled=false};
 $('#btnCred').onclick=async()=>{try{await api('/api/credencial',{User:$('#cUser').value,Pass:$('#cPass').value,ApiKey:$('#cKey').value});$('#cPass').value='';$('#cKey').value='';toast('Usuário salvo');await loadEstado();if(S.st.config&&!CAT)loadCat()}catch(e){toast(e.message)}};
 $('#btnRemKey').onclick=async()=>{try{await api('/api/credencial',{User:$('#cUser').value,Pass:'',ApiKey:'',RemoverChave:true});toast('Chave removida');await loadEstado()}catch(e){toast(e.message)}};
 $('#btnTestar').onclick=async()=>{const b=$('#btnTestar');b.disabled=true;$('#testOut').innerHTML='<p class="note">Testando…</p>';
@@ -580,11 +628,68 @@ $('#btnSel').onclick=async()=>{
   try{await api('/api/config',{servidor:c.servidor,pasta:c.pasta,tag:c.tag||'',filtro:F});S.fDirty=false;$('#selMsg').textContent='';toast('Seleção salva');await loadEstado()}catch(e){toast(e.message)}
 };
 
+
+/* ---------- e-mail ---------- */
+function fillEmail(){
+  const e=(S.st.config&&S.st.config.email)||{};
+  $('#eAtivo').checked=!!e.ativo;$('#eServ').value=e.servidor||'';$('#ePorta').value=e.porta||587;$('#eSeg').value=e.seguranca||'starttls';
+  $('#eUser').value=e.usuario||'';$('#eDe').value=e.remetente||'';$('#ePara').value=e.destinatarios||'';$('#eQuando').value=e.quando||'problemas';
+  $('#eManual').checked=!!e.noManual;$('#eAnexo').checked=e.anexar!==false;$('#eCert').checked=e.validarCertificado!==false;
+  $('#ePass').placeholder=S.st.temSenhaSmtp?'(senha salva — deixe vazio para manter)':'';
+  $('#btnEmailRemSenha').classList.toggle('hidden',!S.st.temSenhaSmtp);
+}
+const lerEmail=()=>({ativo:$('#eAtivo').checked,servidor:$('#eServ').value.trim(),porta:+$('#ePorta').value||587,seguranca:$('#eSeg').value,
+  usuario:$('#eUser').value.trim(),remetente:$('#eDe').value.trim(),destinatarios:$('#ePara').value.trim(),quando:$('#eQuando').value,
+  noManual:$('#eManual').checked,anexar:$('#eAnexo').checked,validarCertificado:$('#eCert').checked,senha:$('#ePass').value});
+$('#eSeg').addEventListener('change',e=>{const p=$('#ePorta');if(['587','465','25',''].includes(p.value))p.value={starttls:587,ssl:465,nenhuma:25}[e.target.value]});
+async function salvarEmail(){const r=await api('/api/email',lerEmail());$('#ePass').value='';await loadEstado();return r}
+$('#btnEmail').onclick=async()=>{try{await salvarEmail();toast('E-mail salvo')}catch(e){toast(e.message)}};
+$('#btnEmailRemSenha').onclick=async()=>{try{await api('/api/email',{...lerEmail(),senha:'',removerSenha:true});await loadEstado();toast('Senha do e-mail removida')}catch(e){toast(e.message)}};
+$('#btnEmailTeste').onclick=async()=>{const b=$('#btnEmailTeste'),o=$('#emailOut');b.disabled=true;o.innerHTML='<p class="note">Salvando e enviando…</p>';
+  try{await salvarEmail();const r=await api('/api/email-teste',{});o.innerHTML=`<div class="banner ok"><b>E-mail de teste enviado</b> para ${esc(r.para.join(', '))}. Confira a caixa de entrada (e o spam).</div>`}
+  catch(e){o.innerHTML=`<div class="banner err"><b>Não foi.</b> ${esc(e.message)}</div>`}b.disabled=false};
+
+/* ---------- atualizações ---------- */
+function fillUpd(){
+  const a=(S.st.config&&S.st.config.atualizacao)||{verificarAoAbrir:true};
+  $('#uVer').textContent=S.st.versao;$('#uTipo').textContent=S.st.executavel?'(QlikMonitor.exe)':'(qlik_monitor.pyw)';
+  $('#uAoAbrir').checked=a.verificarAoAbrir!==false;$('#uAuto').checked=!!a.automatica;
+}
+for(const id of ['#uAoAbrir','#uAuto'])$(id).addEventListener('change',async()=>{
+  try{await api('/api/config-atualizacao',{verificarAoAbrir:$('#uAoAbrir').checked,automatica:$('#uAuto').checked});toast('Preferência salva')}catch(e){toast(e.message)}});
+function mostrarUpd(i){
+  S.upd=i;const box=$('#upd');
+  if(i&&i.disponivel){box.innerHTML=`<b>Versão ${esc(i.nova)} disponível</b><span class="note">Você está na ${esc(i.atual)}.</span><span style="flex:1"></span><button class="ghost" data-act="notas">Ver novidades</button><button data-act="upd">Atualizar agora</button>`;box.classList.remove('hidden')}
+  else box.classList.add('hidden');
+  const o=$('#updOut');if(!o)return;
+  if(!i)o.innerHTML='';
+  else if(i.disponivel)o.innerHTML=`<div class="banner ok"><b>Versão ${esc(i.nova)} disponível.</b></div><div class="row"><button data-act="upd">Atualizar agora</button><button class="ghost" data-act="notas">Ver novidades</button></div>`;
+  else if(i.erro)o.innerHTML=`<div class="banner err"><b>Não consegui procurar.</b> ${esc(i.erro)}</div>`;
+  else if(i.semRelease)o.innerHTML=`<div class="banner ok"><b>Nenhuma versão publicada no GitHub ainda.</b> Você está na ${esc(i.atual)}.</div>`;
+  else o.innerHTML=`<div class="banner ok"><b>Você está na versão mais nova</b> (${esc(i.atual)}).</div>`;
+}
+async function checarUpd(forcar){try{mostrarUpd(await api('/api/atualizacao'+(forcar?'?forcar=1':'')))}catch(e){}}
+$('#btnUpdCheck').onclick=async()=>{const b=$('#btnUpdCheck');b.disabled=true;$('#updOut').innerHTML='<p class="note">Procurando…</p>';await checarUpd(true);b.disabled=false};
+function verNotas(){
+  const i=S.upd||{};const m=document.createElement('div');m.className='modal';m.setAttribute('role','dialog');m.setAttribute('aria-modal','true');
+  m.innerHTML=`<div><h2>Novidades da versão ${esc(i.nova||'')}</h2><pre class="notas"></pre><div class="acts"><button data-m="up">Atualizar agora</button><button class="ghost" data-m="gh">Abrir no GitHub</button><button class="ghost" data-m="x">Fechar</button></div></div>`;
+  m.querySelector('.notas').textContent=i.notas||'Sem descrição.';document.body.appendChild(m);
+  m.addEventListener('click',e=>{const b=e.target.closest('[data-m]');if(e.target===m||(b&&b.dataset.m==='x'))return m.remove();if(!b)return;
+    if(b.dataset.m==='up'){m.remove();atualizar()}else api('/api/abrir?o=release',{}).catch(()=>{})});
+}
+async function atualizar(){
+  if(S.busy){toast('Espere a verificação terminar');return}
+  const box=$('#upd');box.classList.remove('hidden');box.innerHTML='<b>Baixando a versão nova…</b><span class="note">Não feche esta janela.</span>';
+  try{const r=await api('/api/atualizar',{});box.innerHTML=`<b>Atualizado para a versão ${esc(r.versao)}.</b><span class="note">A versão nova está abrindo em outra janela; esta pode ser fechada.</span>`;
+    setTimeout(()=>{try{window.close()}catch(e){}},2500)}
+  catch(e){box.innerHTML=`<b>Não consegui atualizar.</b><span class="note">${esc(e.message)}</span><span style="flex:1"></span><button data-act="upd">Tentar de novo</button>`}
+}
+
 /* ---------- vida da janela ---------- */
 setInterval(()=>api('/api/ping',{}).catch(()=>{}),15000);
 addEventListener('pagehide',()=>{try{fetch('/api/fechar',{method:'POST',keepalive:true,headers:{'X-Token':T}})}catch(e){}});
 
-loadEstado().then(()=>{const h=location.hash.slice(1);if(['avulso','config'].includes(h)){show(h);return}if(!S.st.config||!S.st.usuario){if(!S.st.arquivo)show(S.st.config?'config':'painel')}}).catch(e=>{$('#sub').textContent='Erro: '+e.message});
+loadEstado().then(()=>{const ua=S.st.config&&S.st.config.atualizacao;if(!ua||ua.verificarAoAbrir!==false)setTimeout(()=>checarUpd(false),1500);const h=location.hash.slice(1);if(['avulso','config'].includes(h)){show(h);return}if(!S.st.config||!S.st.usuario){if(!S.st.arquivo)show(S.st.config?'config':'painel')}}).catch(e=>{$('#sub').textContent='Erro: '+e.message});
 }
 </script>
 </body>
