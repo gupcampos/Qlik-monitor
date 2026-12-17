@@ -44,7 +44,7 @@ import webbrowser
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSAO = "3.5.0"
+VERSAO = "3.5.1"
 REPO_GITHUB = "gupcampos/Qlik-monitor"
 CONGELADO = bool(getattr(sys, "frozen", False))  # True quando roda como QlikMonitor.exe
 WINDOWS = os.name == "nt"
@@ -1518,6 +1518,21 @@ def validar_email_cfg(e):
         raise Erro("informe o remetente")
 
 
+def nome_ehlo():
+    """Nome do computador para o EHLO só com letras, números, ponto e hífen.
+
+    No Windows o nome completo às vezes vem com caracteres que servidores como o Gmail
+    recusam, e o servidor encerra a conexão sem explicar.
+    """
+    bruto = socket.gethostname() or ""
+    try:
+        bruto = bruto.encode("ascii", "ignore").decode()
+    except Exception:
+        bruto = ""
+    nome = re.sub(r"[^A-Za-z0-9.-]", "", bruto).strip(".-")
+    return nome[:63] or "qlik-monitor"
+
+
 def enviar_email(cfg, assunto, html_corpo, texto, anexos=()):
     """Envia pelo SMTP configurado. anexos: [(nome, bytes, 'tipo/subtipo')]."""
     e = cfg["email"]
@@ -1535,19 +1550,38 @@ def enviar_email(cfg, assunto, html_corpo, texto, anexos=()):
         principal, _, sub = tipo.partition("/")
         msg.add_attachment(dados, maintype=principal, subtype=sub, filename=nome)
     ctx = ssl.create_default_context() if e["validarCertificado"] else ssl._create_unverified_context()
+    nome = nome_ehlo()
+    etapa = ["conexão"]
+    ultima = [""]
+
+    def apresentar(srv):
+        etapa[0] = "apresentação (EHLO %s)" % nome
+        cod, resp = srv.ehlo()
+        ultima[0] = "%s %s" % (cod, resp.decode("utf-8", "replace").strip())
+        if cod != 250:
+            raise Erro("o servidor de e-mail recusou a apresentação do computador: %s" % ultima[0])
+
     try:
         if e["seguranca"] == "ssl":
-            srv = smtplib.SMTP_SSL(e["servidor"], e["porta"], timeout=30, context=ctx)
+            srv = smtplib.SMTP_SSL(e["servidor"], e["porta"], local_hostname=nome, timeout=30, context=ctx)
         else:
-            srv = smtplib.SMTP(e["servidor"], e["porta"], timeout=30)
+            srv = smtplib.SMTP(e["servidor"], e["porta"], local_hostname=nome, timeout=30)
         with srv:
-            srv.ehlo()
+            apresentar(srv)
             if e["seguranca"] == "starttls":
+                etapa[0] = "STARTTLS"
                 srv.starttls(context=ctx)
-                srv.ehlo()
+                apresentar(srv)
             if e["usuario"] and senha:
+                etapa[0] = "login"
                 srv.login(e["usuario"], senha)
+            etapa[0] = "envio da mensagem"
             srv.send_message(msg)
+    except Erro:
+        raise
+    except smtplib.SMTPServerDisconnected:
+        raise Erro("o servidor de e-mail %s:%d encerrou a conexão na etapa de %s%s" % (
+            e["servidor"], e["porta"], etapa[0], (" (última resposta: %s)" % ultima[0]) if ultima[0] else ""))
     except smtplib.SMTPAuthenticationError as x:
         raise Erro("o servidor de e-mail recusou o usuário ou a senha (código %s)" % x.smtp_code)
     except smtplib.SMTPRecipientsRefused:
