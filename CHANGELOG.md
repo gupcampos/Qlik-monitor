@@ -1,7 +1,17 @@
 # Histórico de versões
 
+## 3.6.0
+
+- **Rodar novamente.** Cada task do painel tem o botão "Rodar novamente", inclusive as que deram certo. Ele faz o mesmo que o botão Start da QMC. O app pede confirmação, mostra no cartão que a task está rodando e, quando ela termina, atualiza o painel e o relatório com o novo resultado. Se falhar de novo, baixa o log e faz o diagnóstico dessa execução.
+  - Não deixa disparar uma task que já está rodando no Qlik.
+  - "Parar de acompanhar" só para o acompanhamento: a task continua rodando no Qlik.
+  - O cartão mostra a hora em que a task foi rodada novamente.
+  - O usuário do Qlik precisa ter permissão para iniciar a task (o RootAdmin tem).
+- O LEIA-ME do pacote Python, que saía em branco, agora explica como abrir e configurar o app.
+
 ## 3.5.2
 
+- A exportação em CSV fica com textos genéricos na tela (a pasta pode ser usada por qualquer ferramenta).
 - **Mensagem certa quando o servidor de e-mail recusa a senha.** O Gmail fecha a conexão logo depois de recusar a senha, e o app mostrava só "encerrou a conexão na etapa de login". Agora aparece a resposta do servidor, por exemplo "Username and Password not accepted". No caso do Gmail/Google Workspace, a mensagem lembra de usar uma senha de app.
 
 ## 3.5.1
@@ -19,8 +29,7 @@
 
 ## 3.4
 
-- Exportação de tabelas CSV para uma pasta compartilhada, para alimentar um app do Qlik Sense e o NPrinting.
-- App "Monitor de cargas" que roda dentro do Qlik Sense (`qlik/MonitorCargasQlik.qvs`).
+- Exportação de tabelas CSV (execuções, tasks e soluções) para uma pasta compartilhada.
 
 ## 3.3
 

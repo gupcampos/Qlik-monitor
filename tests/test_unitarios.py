@@ -298,6 +298,106 @@ def _():
         qm._get_url = orig
 
 
+# ---------------------------------------------------------------- rodar novamente
+class QlikFalso:
+    """Imita o QRS: depois do start, a task fica 'Started' por algumas leituras e termina com `final`."""
+    def __init__(self, status_antes=7, final=7, leituras_rodando=2, recusa=None, log=b"Error: ODBC connection failed\n"):
+        self.status, self.final, self.faltam = status_antes, final, leituras_rodando
+        self.inicio = "2026-12-27T09:00:00.000Z"
+        self.recusa, self.log, self.iniciada, self.cancelado = recusa, log, False, lambda: False
+    def __call__(self, *a):
+        return self
+    def login(self):
+        return "falso"
+    def iniciar_task(self, tid):
+        if self.recusa:
+            raise qm.Erro(self.recusa)
+        self.iniciada = True
+        self.status = 2
+        self.inicio = qm.datetime.now(qm.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    def ler_task(self, tid, tipo="reload"):
+        if self.iniciada and self.status == 2:
+            if self.faltam <= 0:
+                self.status = self.final
+            self.faltam -= 1
+        det = [{"message": "Changing task state to FinishedFail"}] if self.status == 8 else []
+        return {"id": tid, "name": "Carga Vendas", "enabled": True, "_tipo": tipo, "app": {"name": "Vendas"},
+                "operational": {"lastExecutionResult": {"status": self.status, "startTime": self.inicio,
+                                "stopTime": self.inicio, "duration": 1000, "details": det}}}
+    def script_log(self, qt, segundos=60):
+        return self.log, "teste"
+
+
+def cfg_reexec():
+    pasta = tempfile.mkdtemp()
+    cfg = {"servidor": "qlik.teste", "pasta": pasta, "timeoutLog": 30}
+    dia = {"date": qm.hoje(), "tasks": [{"id": "t1", "name": "Carga Vendas", "statusCode": 8, "status": "FinishedFail"},
+                                        {"id": "t2", "name": "Outra", "statusCode": 7, "status": "FinishedSuccess"}]}
+    with open(os.path.join(pasta, "qlik-monitor-%s.json" % dia["date"]), "w", encoding="utf-8") as fh:
+        qm.json.dump(dia, fh)
+    return cfg
+
+
+CRED = {"user": "x", "pass": "y"}
+
+
+@caso("Rodar novamente: task que deu certo roda de novo e o painel é atualizado")
+def _():
+    cfg, f, avisos = cfg_reexec(), QlikFalso(status_antes=7, final=7), []
+    t = qm.reexecutar_task(cfg, CRED, "t2", "Recarga", avisos.append, fabrica=f, intervalo=0)
+    assert f.iniciada and t["statusCode"] == 7 and t["reexecutadaEm"]
+    dia = qm.carregar_dia(cfg, qm.hoje())
+    t2 = [x for x in dia["tasks"] if x["id"] == "t2"][0]
+    assert t2["statusCode"] == 7 and t2["reexecucoes"] == 1 and len(dia["tasks"]) == 2
+    assert any("iniciada" in a for a in avisos) and any("Rodando" in a for a in avisos)
+
+
+@caso("Rodar novamente: se falhar, baixa o log e diagnostica")
+def _():
+    cfg, f = cfg_reexec(), QlikFalso(status_antes=8, final=8)
+    t = qm.reexecutar_task(cfg, CRED, "t1", "Recarga", lambda m: None, fabrica=f, intervalo=0)
+    assert t["statusCode"] == 8 and t["log"]["available"] and os.path.exists(t["log"]["file"])
+    assert t["diagnostico"]["categoria"]
+    t1 = [x for x in qm.carregar_dia(cfg, qm.hoje())["tasks"] if x["id"] == "t1"][0]
+    assert t1["log"]["available"]
+
+
+@caso("Rodar novamente: recusa task que já está rodando, sem pedir de novo ao Qlik")
+def _():
+    f = QlikFalso(status_antes=2)
+    try:
+        qm.reexecutar_task(cfg_reexec(), CRED, "t1", "Recarga", lambda m: None, fabrica=f, intervalo=0)
+        raise AssertionError("devia recusar")
+    except qm.Erro as e:
+        assert "já está rodando" in str(e) and not f.iniciada
+
+
+@caso("Rodar novamente: mostra a recusa do Qlik (sem permissão)")
+def _():
+    f = QlikFalso(recusa="o seu usuário do Qlik não tem permissão para iniciar essa task")
+    try:
+        qm.reexecutar_task(cfg_reexec(), CRED, "t1", "Recarga", lambda m: None, fabrica=f, intervalo=0)
+        raise AssertionError("devia falhar")
+    except qm.Erro as e:
+        assert "permissão" in str(e)
+
+
+@caso("Rodar novamente: parar de acompanhar não mexe no painel")
+def _():
+    cfg, f = cfg_reexec(), QlikFalso(final=7, leituras_rodando=99)
+    chamadas = {"n": 0}
+    def cancelado():
+        chamadas["n"] += 1
+        return chamadas["n"] > 3
+    try:
+        qm.reexecutar_task(cfg, CRED, "t2", "Recarga", lambda m: None, cancelado, fabrica=f, intervalo=0)
+        raise AssertionError("devia parar")
+    except qm.Cancelado as e:
+        assert "continua rodando" in str(e)
+    t2 = [x for x in qm.carregar_dia(cfg, qm.hoje())["tasks"] if x["id"] == "t2"][0]
+    assert "reexecucoes" not in t2
+
+
 print()
 if falhas:
     print("%d teste(s) falharam: %s" % (len(falhas), ", ".join(falhas)))

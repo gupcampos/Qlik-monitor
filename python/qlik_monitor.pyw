@@ -44,7 +44,7 @@ import webbrowser
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSAO = "3.5.2"
+VERSAO = "3.6.0"
 REPO_GITHUB = "gupcampos/Qlik-monitor"
 CONGELADO = bool(getattr(sys, "frozen", False))  # True quando roda como QlikMonitor.exe
 WINDOWS = os.name == "nt"
@@ -602,6 +602,25 @@ class Qlik:
                                  "statusCode": ult.get("status", 0)})
         return cat, bruto
 
+    def iniciar_task(self, task_id):
+        """Pede ao Qlik para rodar a task agora (o mesmo que Start na QMC)."""
+        st, _, b, _ = self.send("POST", self.url("/task/%s/start" % urllib.parse.quote(task_id)))
+        if st in (200, 201, 204):
+            return True
+        if st == 403:
+            raise Erro("o seu usuário do Qlik não tem permissão para iniciar essa task")
+        if st == 404:
+            raise Erro("o Qlik não encontrou essa task (ela pode ter sido apagada)")
+        raise Erro("o Qlik recusou iniciar a task (HTTP %d) %s" % (st, b[:200].decode("utf-8", "replace").strip()))
+
+    def ler_task(self, task_id, tipo="reload"):
+        filtro = urllib.parse.quote("id eq %s" % task_id)
+        ts = self.get_json("%s?filter=%s" % (TIPO_ENDPOINT.get(tipo, TIPO_ENDPOINT["reload"]), filtro))
+        if not ts:
+            raise Erro("o Qlik não encontrou essa task (ela pode ter sido apagada)")
+        ts[0]["_tipo"] = tipo
+        return ts[0]
+
     def script_log(self, t, segundos=60):
         """Baixa o log da última execução em até `segundos`; se o QRS falhar, tenta ler o arquivo direto."""
         if t.get("_tipo", "reload") != "reload":
@@ -1072,38 +1091,118 @@ def verificar(cfg, cred, cancelado=lambda: False):
     for qt in qts:
         if cancelado():
             raise Cancelado("verificação cancelada por você; nada foi salvo")
-        r = ult_exec(qt)
-        ini, fim = ler_data(r.get("startTime")), ler_data(r.get("stopTime"))
-        t = {"id": qt.get("id"), "name": qt.get("name", ""), "tipo": TIPO_NOME[qt["_tipo"]], "app": assoc(qt), "stream": stream_de(qt),
-             "enabled": bool(qt.get("enabled")), "statusCode": r.get("status", 0), "status": STATUS_NOMES.get(r.get("status", 0), ""),
-             "startTime": ini.isoformat(timespec="seconds") if ini else "", "stopTime": fim.isoformat(timespec="seconds") if fim else "",
-             "duration": r.get("duration") or 0, "ranToday": bool(ini and ini.date() == agora.date()),
-             "details": [d.get("message") for d in r.get("details") or [] if d.get("message")], "log": {"available": False}}
-        k = tipo_task(t)
-        say("%s — %s" % (t["name"], ROTULO[k]))
-        txt = ""
-        if k == "fail":
-            say("Baixando o log de %s (limite de %d s)…" % (t["name"], limite))
-            try:
-                b, origem = q.script_log(qt, limite)
-                txt = limitar_log(decodificar_log(b))
-                arq = os.path.join(pasta_log, nome_arquivo(t["name"]) + ".log")
-                with open(arq, "wb") as fh:
-                    fh.write(b)
-                t["log"] = {"available": True, "text": txt, "source": origem, "file": arq}
-            except Cancelado:
-                raise Cancelado("verificação cancelada por você; nada foi salvo")
-            except Erro as e:
-                t["log"] = {"available": False, "error": "Não foi possível baixar o log: %s" % e}
-                say("Log indisponível: %s" % e)
-        if k in ("fail", "notrun", "skip"):
-            if k == "fail":
-                say("Diagnosticando %s…" % t["name"])
-            t["diagnostico"] = diagnosticar(chave, t, txt)
+        try:
+            t = montar_task(q, qt, agora, chave, limite, pasta_log)
+        except Cancelado:
+            raise Cancelado("verificação cancelada por você; nada foi salvo")
         dia["tasks"].append(t)
     salvar_dia(cfg, dia)
     say("Pronto: %d tasks verificadas, %d precisam de atenção." % (len(dia["tasks"]), problemas(dia)))
     return dia
+
+
+def montar_task(q, qt, agora, chave, limite, pasta_log, aviso=None):
+    """Transforma a task do QRS no registro do dia: status, horários, log (se falhou) e diagnóstico."""
+    aviso = aviso or say
+    r = ult_exec(qt)
+    ini, fim = ler_data(r.get("startTime")), ler_data(r.get("stopTime"))
+    t = {"id": qt.get("id"), "name": qt.get("name", ""), "tipo": TIPO_NOME[qt["_tipo"]], "app": assoc(qt), "stream": stream_de(qt),
+         "enabled": bool(qt.get("enabled")), "statusCode": r.get("status", 0), "status": STATUS_NOMES.get(r.get("status", 0), ""),
+         "startTime": ini.isoformat(timespec="seconds") if ini else "", "stopTime": fim.isoformat(timespec="seconds") if fim else "",
+         "duration": r.get("duration") or 0, "ranToday": bool(ini and ini.date() == agora.date()),
+         "details": [d.get("message") for d in r.get("details") or [] if d.get("message")], "log": {"available": False}}
+    k = tipo_task(t)
+    aviso("%s — %s" % (t["name"], ROTULO[k]))
+    txt = ""
+    if k == "fail":
+        aviso("Baixando o log de %s (limite de %d s)…" % (t["name"], limite))
+        try:
+            b, origem = q.script_log(qt, limite)
+            txt = limitar_log(decodificar_log(b))
+            os.makedirs(pasta_log, exist_ok=True)
+            arq = os.path.join(pasta_log, nome_arquivo(t["name"]) + ".log")
+            with open(arq, "wb") as fh:
+                fh.write(b)
+            t["log"] = {"available": True, "text": txt, "source": origem, "file": arq}
+        except Cancelado:
+            raise
+        except Erro as e:
+            t["log"] = {"available": False, "error": "Não foi possível baixar o log: %s" % e}
+            aviso("Log indisponível: %s" % e)
+    if k in ("fail", "notrun", "skip"):
+        if k == "fail":
+            aviso("Diagnosticando %s…" % t["name"])
+        t["diagnostico"] = diagnosticar(chave, t, txt)
+    return t
+
+
+# ======================================================================
+# Rodar uma task novamente (o mesmo que o botão Start da QMC)
+# ======================================================================
+
+TIPO_POR_NOME = {v: k for k, v in TIPO_NOME.items()}
+STATUS_RODANDO = (1, 2, 3, 4, 5, 10)
+REEXEC_MAX_HORAS = 6
+
+
+def reexecutar_task(cfg, cred, task_id, tipo_nome, aviso, cancelado=lambda: False, fabrica=None, intervalo=5.0):
+    """Inicia a task no Qlik, acompanha até terminar e atualiza o painel de hoje com o novo resultado.
+
+    Devolve o registro da task (como no painel). `fabrica` e `intervalo` existem para os testes.
+    """
+    tipo = TIPO_POR_NOME.get(tipo_nome or "Recarga", "reload")
+    q = (fabrica or Qlik)(cfg["servidor"], cred["user"], cred["pass"])
+    q.cancelado = cancelado
+    q.login()
+    antes = q.ler_task(task_id, tipo)
+    if ult_exec(antes).get("status") in STATUS_RODANDO:
+        raise Erro("a task já está rodando no Qlik; espere ela terminar")
+    inicio_ref = ler_data(ult_exec(antes).get("startTime"))
+    pedido = datetime.now().astimezone()
+    q.iniciar_task(task_id)
+    aviso("Task iniciada no Qlik às %s. Acompanhando…" % pedido.strftime("%H:%M"))
+    comecou = False
+    limite_espera = time.time() + REEXEC_MAX_HORAS * 3600
+    while True:
+        if cancelado():
+            raise Cancelado("parei de acompanhar (a task continua rodando no Qlik)")
+        time.sleep(intervalo)
+        qt = q.ler_task(task_id, tipo)
+        r = ult_exec(qt)
+        st = r.get("status", 0)
+        ini = ler_data(r.get("startTime"))
+        nova = ini is not None and (inicio_ref is None or ini > inicio_ref)
+        if st in STATUS_RODANDO:
+            if not comecou:
+                aviso("Rodando no Qlik (%s)…" % STATUS_NOMES.get(st, st))
+            comecou = True
+        elif nova or comecou:
+            break  # terminou: esta é a execução que pedimos
+        elif time.time() - pedido.timestamp() > 300:
+            raise Erro("o Qlik aceitou o pedido, mas a task não começou em 5 minutos. Confira na QMC se o Scheduler está rodando")
+        if time.time() > limite_espera:
+            raise Erro("a task passou de %d horas rodando; parei de acompanhar (ela continua no Qlik)" % REEXEC_MAX_HORAS)
+    agora = datetime.now().astimezone()
+    pasta_log = os.path.join(cfg["pasta"], "logs", agora.strftime("%Y-%m-%d"))
+    t = montar_task(q, qt, agora, cred.get("apiKey", ""), timeout_valido(cfg.get("timeoutLog")), pasta_log, aviso)
+    t["reexecutadaEm"] = agora.isoformat(timespec="seconds")
+    atualizar_task_no_dia(cfg, t)
+    return t
+
+
+def atualizar_task_no_dia(cfg, t):
+    """Troca o resultado da task no painel de hoje (se a verificação de hoje já existe)."""
+    try:
+        dia = carregar_dia(cfg, hoje())
+    except Erro:
+        return False
+    for i, x in enumerate(dia["tasks"]):
+        if x.get("id") == t["id"]:
+            t["reexecucoes"] = int(x.get("reexecucoes") or 0) + 1
+            dia["tasks"][i] = t
+            salvar_dia(cfg, dia)
+            return True
+    return False
 
 
 def problemas(dia):
@@ -1123,7 +1222,7 @@ def salvar_dia(cfg, dia):
     try:
         feitos = exportar_qlik(cfg)
         if cfg.get("pastaQlik") and cfg["pastaQlik"].strip() in feitos:
-            say("Dados para o Qlik/NPrinting atualizados em %s." % cfg["pastaQlik"].strip())
+            say("Tabelas CSV atualizadas em %s." % cfg["pastaQlik"].strip())
     except Erro:
         pass  # já registrado; a verificação continua valendo
     return rel
@@ -1133,7 +1232,7 @@ DATA_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
 # ======================================================================
-# Exportação para o Qlik Sense / NPrinting (tabelas CSV)
+# Exportação das tabelas em CSV
 # ======================================================================
 
 DIAS_EXPORTADOS = 120
@@ -1195,7 +1294,7 @@ def _gravar_csv(pasta, nome, cols, linhas):
 
 
 def exportar_qlik(cfg):
-    """Grava as tabelas para o Qlik Sense na pasta dos relatórios e, se configurada, na pasta compartilhada."""
+    """Grava as tabelas CSV na pasta dos relatórios e, se configurada, na pasta de exportação."""
     execs, tasks, sols = linhas_exportacao(cfg)
     destinos = [cfg["pasta"]]
     if (cfg.get("pastaQlik") or "").strip():
@@ -1998,6 +2097,11 @@ fieldset{border:0;padding:0;margin:0 0 12px}legend{font-size:13px;color:var(--mu
 .upd b{font-size:15px}.upd .note{color:var(--panel);opacity:.75}.upd button{background:var(--red);border-color:var(--red);color:#fff}.upd button.ghost{background:transparent;border-color:var(--panel);color:var(--panel)}
 .notas{white-space:pre-wrap;font-size:14px;max-height:300px;overflow:auto;background:var(--bg);border-radius:6px;padding:10px 12px;margin:0}
 .toggle{display:flex;gap:10px;align-items:center;font-size:15px;color:var(--ink);margin:0 0 12px;cursor:pointer}.toggle input{width:20px;height:20px;margin:0;accent-color:var(--red)}
+.rx{border:1.5px solid var(--ink);border-radius:8px;padding:10px 14px;font-size:14px}
+.rx.erro{border-color:var(--red);background:var(--redbg)}.rx.fim{background:var(--okbg);border-color:transparent}
+.rx b{display:block;margin-bottom:2px}.rx ul{margin:4px 0 0;padding-left:18px;color:var(--mute)}
+.rx .spin{display:inline-block;width:11px;height:11px;border:2px solid var(--red);border-top-color:transparent;border-radius:50%;animation:spin .8s linear infinite;margin-right:6px;vertical-align:-1px}
+.rebadge{font-size:12px;color:var(--mute);margin-left:6px}
 .toast{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:var(--ink);color:var(--panel);padding:10px 18px;border-radius:8px;font-size:14px;z-index:9}
 </style>
 </head>
@@ -2054,9 +2158,9 @@ fieldset{border:0;padding:0;margin:0 0 12px}legend{font-size:13px;color:var(--mu
         <div class="field"><label for="cTimeout">Tempo máximo para baixar cada log (segundos)</label><input id="cTimeout" type="number" min="10" max="900" step="5" value="60"></div>
       </div>
       <p class="note" style="margin:0 0 12px">Se o download passar desse tempo, ele é cancelado e a task fica como “Log indisponível”; dá para anexar o log depois.</p>
-      <div class="field"><label for="cPastaQlik">Pasta compartilhada para o Qlik Sense / NPrinting (opcional)</label><input id="cPastaQlik" placeholder="\\servidor\QlikMonitor" autocomplete="off"></div>
-      <p class="note" style="margin:0 0 12px">A cada verificação, o monitor grava ali três tabelas CSV (execuções, tasks e soluções) para um app do Qlik Sense, que o NPrinting usa para mandar o relatório por e-mail. O servidor do Qlik precisa conseguir ler essa pasta.</p>
-      <div class="acts"><button id="btnCfg">Salvar conexão</button><button class="ghost" id="btnExport">Exportar dados para o Qlik agora</button></div>
+      <div class="field"><label for="cPastaQlik">Pasta para exportar os dados em CSV (opcional)</label><input id="cPastaQlik" placeholder="\\servidor\QlikMonitor" autocomplete="off"></div>
+      <p class="note" style="margin:0 0 12px">A cada verificação, o monitor grava ali três tabelas CSV (execuções, tasks e soluções) com o histórico dos últimos 120 dias, para usar em outras ferramentas. Pode ser uma pasta de rede.</p>
+      <div class="acts"><button id="btnCfg">Salvar conexão</button><button class="ghost" id="btnExport">Exportar CSV agora</button></div>
     </section>
     <section class="card">
       <h2>Usuário do Qlik</h2>
@@ -2305,17 +2409,21 @@ function diagHTML(d){
 }
 function taskHTML(t){
   const meta=`${t.tipo&&t.tipo!=='Recarga'?esc(t.tipo)+' · ':''}${esc(t.app||'—')}${t.stream?' · '+esc(t.stream):''} · ${t.startTime?'início '+esc(fmtT(t.startTime)):'sem execução'}${t.duration?' · '+esc(fmtDur(t.duration)):''}`;
-  const head=`<summary><span class="tn">${esc(t.name)}</span><span class="badge">${KL[t.k]}</span><span class="tm">${meta}</span></summary>`;
-  if(t.k==='ok'||t.k==='run')return `<details class="task ${t.k}">${head}<div class="tb"><p class="note" style="margin:0">Status na QMC: ${esc(t.status)}${t.stopTime?' · fim '+esc(fmtT(t.stopTime)):''}</p></div></details>`;
+  const re_=t.reexecutadaEm?`<span class="rebadge">· rodada novamente às ${esc(fmtT(t.reexecutadaEm).split(' ')[1]||'')}</span>`:'';
+  const rx=(S.reexec||{})[t.id];
+  const rodando=rx&&rx.estado==='rodando';
+  const head=`<summary><span class="tn">${esc(t.name)}${re_}</span><span class="badge">${rodando?'Rodando…':KL[t.k]}</span><span class="tm">${meta}</span></summary>`;
+  const btnRodar=`<button class="ghost" data-act="rerun" data-id="${esc(t.id)}" ${rodando||t.k==='run'?'disabled':''}>${rodando?'Rodando…':t.k==='run'?'Em execução no Qlik':'Rodar novamente'}</button>`;
+  if(t.k==='ok'||t.k==='run')return `<details class="task ${t.k}"${rx?' open':''}>${head}<div class="tb"><p class="note" style="margin:0">Status na QMC: ${esc(t.status)}${t.stopTime?' · fim '+esc(fmtT(t.stopTime)):''}</p>${rxHTML(t.id)}<div class="acts">${btnRodar}</div></div></details>`;
   let logLine='';
   if(t.k==='fail'){
     if(t.log.available)logLine=`<p class="note" style="margin:0">${t.log.source==='anexado manualmente'?'Log anexado manualmente':'Log baixado via '+esc(t.log.source)} · <code>${esc(t.log.file)}</code></p>`;
     else logLine=`<div class="warn"><b>Log indisponível.</b> ${esc(t.log.error||'Não foi possível baixar o log.')}${/\.$/.test(t.log.error||'')?'':'.'} O diagnóstico usa só as mensagens da QMC; anexe o log se tiver uma cópia.</div>`;
   }
-  return `<details class="task ${t.k}"${t.k==='fail'?' open':''}>${head}<div class="tb">
+  return `<details class="task ${t.k}"${t.k==='fail'||rx?' open':''}>${head}<div class="tb">${rxHTML(t.id)}
    ${t.details&&t.details.length?`<ul class="msgs">${t.details.slice(-5).map(m=>`<li>${esc(m)}</li>`).join('')}</ul>`:''}
    ${logLine}${diagHTML(t.diagnostico)}
-   ${t.k!=='ok'&&t.k!=='run'?`<div class="acts"><button class="ghost" data-act="ask" data-id="${esc(t.id)}">Perguntar ao Claude</button>${t.k==='fail'||t.k==='skip'?`<button class="ghost" data-act="attach" data-id="${esc(t.id)}">${t.log.available?'Trocar log':'Anexar log'}</button>`:''}${t.log.available?`<button class="ghost" data-act="view" data-id="${esc(t.id)}">Ver log</button>`:''}</div><div class="lv"></div>`:''}
+   ${t.k!=='ok'&&t.k!=='run'?`<div class="acts">${btnRodar}<button class="ghost" data-act="ask" data-id="${esc(t.id)}">Perguntar ao Claude</button>${t.k==='fail'||t.k==='skip'?`<button class="ghost" data-act="attach" data-id="${esc(t.id)}">${t.log.available?'Trocar log':'Anexar log'}</button>`:''}${t.log.available?`<button class="ghost" data-act="view" data-id="${esc(t.id)}">Ver log</button>`:''}</div><div class="lv"></div>`:''}
   </div></details>`;
 }
 
@@ -2331,6 +2439,9 @@ document.addEventListener('click',async e=>{
   else if(a==='rel')api('/api/abrir?o=relatorio&data='+encodeURIComponent(S.sel),{}).catch(err=>toast(err.message));
   else if(a==='pasta')api('/api/abrir?o=pasta',{}).catch(err=>toast(err.message));
   else if(a==='retry')verificar();
+  else if(a==='rerun')confirmarRodar(id);
+  else if(a==='rxstop'){api('/api/reexec-parar',{id}).catch(()=>{})}
+  else if(a==='rxok'){await api('/api/reexec-limpar',{id}).catch(()=>{});delete S.reexec[id];render()}
   else if(a==='mail'){b.disabled=true;try{const r=await api('/api/email-enviar?data='+encodeURIComponent(S.sel),{});toast('Relatório enviado para '+r.para.join(', '))}catch(err){toast(err.message)}b.disabled=false}
   else if(a==='upd')atualizar();
   else if(a==='notas')verNotas();
@@ -2555,11 +2666,49 @@ async function atualizar(){
   catch(e){box.innerHTML=`<b>Não consegui atualizar.</b><span class="note">${esc(e.message)}</span><span style="flex:1"></span><button data-act="upd">Tentar de novo</button>`}
 }
 
+
+/* ---------- rodar a task novamente ---------- */
+S.reexec={};let rxTimer=null;
+function rxHTML(id){
+  const r=(S.reexec||{})[id];if(!r)return '';
+  const ult=(r.linhas||[]).slice(-3);
+  if(r.estado==='rodando')return `<div class="rx"><b><span class="spin"></span>Rodando no Qlik desde ${esc(fmtT(r.inicio).split(' ')[1]||'')}</b>${ult.length?`<ul>${ult.map(l=>`<li>${esc(l)}</li>`).join('')}</ul>`:''}<div class="acts" style="margin-top:8px"><button class="ghost" data-act="rxstop" data-id="${esc(id)}">Parar de acompanhar</button></div></div>`;
+  if(r.estado==='erro')return `<div class="rx erro"><b>Não deu para rodar.</b>${esc(r.erro)}<div class="acts" style="margin-top:8px"><button class="ghost" data-act="rxok" data-id="${esc(id)}">Ok</button></div></div>`;
+  const sit=r.resultado?r.resultado.situacao:'';
+  return `<div class="rx ${sit==='Falhou'?'erro':'fim'}"><b>Terminou: ${esc(sit)}.</b>${sit==='Falhou'?'O log e o diagnóstico abaixo já são desta execução.':'O painel foi atualizado com esta execução.'}<div class="acts" style="margin-top:8px"><button class="ghost" data-act="rxok" data-id="${esc(id)}">Ok</button></div></div>`;
+}
+function confirmarRodar(id){
+  const t=(S.dia&&S.dia.tasks||[]).find(x=>x.id===id);if(!t)return;
+  const m=document.createElement('div');m.className='modal';m.setAttribute('role','dialog');m.setAttribute('aria-modal','true');
+  m.innerHTML=`<div><h2>Rodar “${esc(t.name)}” agora?</h2>
+   <p style="margin:0">A task vai rodar no Qlik agora, como no botão <b>Start</b> da QMC. O app acompanha a execução e atualiza o painel quando ela terminar.</p>
+   <p class="note" style="margin:0">Se outras tasks dependem desta (gatilho “quando esta terminar”), elas também vão rodar em seguida.</p>
+   <div class="acts"><button data-m="ok">Rodar agora</button><button class="ghost" data-m="x">Cancelar</button></div></div>`;
+  document.body.appendChild(m);m.querySelector('[data-m=ok]').focus();
+  const fechar=()=>{m.remove();document.removeEventListener('keydown',k)};const k=e=>{if(e.key==='Escape')fechar()};document.addEventListener('keydown',k);
+  m.addEventListener('click',async e=>{const b=e.target.closest('[data-m]');if(e.target===m)return fechar();if(!b)return;
+    if(b.dataset.m==='x')return fechar();
+    b.disabled=true;
+    try{await api('/api/reexecutar',{id:t.id,nome:t.name,tipo:t.tipo||'Recarga'});fechar();toast('Pedido enviado ao Qlik');acompanhar()}
+    catch(err){fechar();toast(err.message)}});
+}
+async function acompanhar(){
+  clearTimeout(rxTimer);
+  let antes=JSON.stringify(Object.fromEntries(Object.entries(S.reexec).map(([k,v])=>[k,v.estado])));
+  try{S.reexec=await api('/api/reexecucoes')}catch(e){}
+  const depois=JSON.stringify(Object.fromEntries(Object.entries(S.reexec).map(([k,v])=>[k,v.estado])));
+  const terminou=Object.entries(S.reexec).some(([k,v])=>v.estado!=='rodando'&&antes.includes('"'+k+'":"rodando"'));
+  if(terminou){for(const [k,v] of Object.entries(S.reexec))if(v.estado!=='rodando'&&antes.includes('"'+k+'":"rodando"'))toast(v.estado==='erro'?'Não deu para rodar '+v.nome:'“'+v.nome+'” terminou: '+(v.resultado?v.resultado.situacao:''));
+    if(S.sel)await loadDia(S.sel);else render()}
+  else if(antes!==depois||Object.values(S.reexec).some(v=>v.estado==='rodando'))renderList();
+  if(Object.values(S.reexec).some(v=>v.estado==='rodando'))rxTimer=setTimeout(acompanhar,3000);
+}
+
 /* ---------- vida da janela ---------- */
 setInterval(()=>api('/api/ping',{}).catch(()=>{}),15000);
 addEventListener('pagehide',()=>{try{fetch('/api/fechar',{method:'POST',keepalive:true,headers:{'X-Token':T}})}catch(e){}});
 
-loadEstado().then(()=>{const ua=S.st.config&&S.st.config.atualizacao;if(!ua||ua.verificarAoAbrir!==false)setTimeout(()=>checarUpd(false),1500);const h=location.hash.slice(1);if(['avulso','config'].includes(h)){show(h);return}if(!S.st.config||!S.st.usuario){if(!S.st.arquivo)show(S.st.config?'config':'painel')}}).catch(e=>{$('#sub').textContent='Erro: '+e.message});
+loadEstado().then(()=>{acompanhar();const ua=S.st.config&&S.st.config.atualizacao;if(!ua||ua.verificarAoAbrir!==false)setTimeout(()=>checarUpd(false),1500);const h=location.hash.slice(1);if(['avulso','config'].includes(h)){show(h);return}if(!S.st.config||!S.st.usuario){if(!S.st.arquivo)show(S.st.config?'config':'painel')}}).catch(e=>{$('#sub').textContent='Erro: '+e.message});
 }
 </script>
 </body>
@@ -2592,6 +2741,7 @@ class App:
         self.cancelar = threading.Event()
         self.atualizacao = None
         self.sair = False
+        self.reexec = {}  # task_id -> {"estado", "nome", "inicio", "linhas", "erro", "resultado"}
         self.ping = time.time()
         self.fechar = 0.0
         self.arquivo = None
@@ -2894,6 +3044,57 @@ class App:
             self.cfg = carregar_config()
         return cfg["atualizacao"]
 
+    def r_reexecutar(self, req, q):
+        req = req or {}
+        cfg = self.cfg_ok()
+        cred = carregar_cred()
+        if not cred:
+            raise Erro("cadastre o usuário e a senha do Qlik em Configuração")
+        tid = (req.get("id") or "").strip()
+        if not tid:
+            raise Erro("task não informada")
+        with self.lock:
+            atual = self.reexec.get(tid)
+            if atual and atual["estado"] == "rodando":
+                raise Erro("essa task já está rodando")
+            info = {"estado": "rodando", "nome": req.get("nome") or tid, "inicio": datetime.now().astimezone().isoformat(timespec="seconds"),
+                    "linhas": [], "erro": "", "resultado": None, "cancelar": threading.Event()}
+            self.reexec[tid] = info
+
+        def aviso(msg):
+            with self.lock:
+                info["linhas"].append(msg)
+
+        def rodar():
+            try:
+                t = reexecutar_task(cfg, cred, tid, req.get("tipo"), aviso, info["cancelar"].is_set)
+                with self.lock:
+                    info["resultado"] = {"situacao": SITUACAO[tipo_task(t)], "statusCode": t["statusCode"]}
+                    info["estado"] = "fim"
+            except Exception as e:
+                with self.lock:
+                    info["erro"] = str(e) if isinstance(e, Erro) else "erro inesperado: %r" % e
+                    info["estado"] = "erro"
+                registrar_erro(cfg["pasta"], "rodar novamente %s: %s" % (info["nome"], info["erro"]))
+        threading.Thread(target=rodar, daemon=True).start()
+        return "ok"
+
+    def r_reexecucoes(self, req, q):
+        with self.lock:
+            return {tid: {k: (list(v) if k == "linhas" else v) for k, v in i.items() if k != "cancelar"} for tid, i in self.reexec.items()}
+
+    def r_reexec_parar(self, req, q):
+        with self.lock:
+            i = self.reexec.get((req or {}).get("id") or "")
+            if i and i["estado"] == "rodando":
+                i["cancelar"].set()
+        return "ok"
+
+    def r_reexec_limpar(self, req, q):
+        with self.lock:
+            self.reexec.pop((req or {}).get("id") or "", None)
+        return "ok"
+
     def r_ping(self, req, q):
         return "ok"
 
@@ -2906,7 +3107,8 @@ class App:
              "catalogo": r_catalogo, "previa": r_previa, "config": r_config, "credencial": r_credencial, "anexar": r_anexar,
              "agenda": r_agenda, "pergunta": r_pergunta, "cancelar": r_cancelar, "exportar": r_exportar, "agendar": r_agendar, "desagendar": r_desagendar, "abrir": r_abrir, "ping": r_ping, "fechar": r_fechar,
              "email": r_email, "email-teste": r_email_teste, "email-enviar": r_email_enviar,
-             "atualizacao": r_atualizacao, "atualizar": r_atualizar, "config-atualizacao": r_config_atualizacao}
+             "atualizacao": r_atualizacao, "atualizar": r_atualizar, "config-atualizacao": r_config_atualizacao,
+             "reexecutar": r_reexecutar, "reexecucoes": r_reexecucoes, "reexec-parar": r_reexec_parar, "reexec-limpar": r_reexec_limpar}
 
     def handler(app):
         class H(BaseHTTPRequestHandler):
@@ -2973,7 +3175,7 @@ class App:
             time.sleep(2)
             with self.lock:
                 sair = self.sair
-                rodando = self.prog["rodando"]
+                rodando = self.prog["rodando"] or any(i["estado"] == "rodando" for i in self.reexec.values())
                 sem_ping = time.time() - self.ping
             if sair:
                 time.sleep(1.5)  # deixa a resposta chegar na janela antes de fechar

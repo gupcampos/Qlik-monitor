@@ -52,4 +52,24 @@ assert d["categoria"]=="Credencial do banco" and [t for t in dia2["tasks"] if t[
 d,_=qm.anexar(cfg,"", "", b"Field not found - <Cliente>"); assert d["categoria"]=="Campo inexistente"
 # compat: credencial e config salvas
 qm.salvar_cred({"user":U,"pass":P}); assert qm.carregar_cred()["user"]==U
+
+# rodar novamente, por HTTP de verdade: task que deu certo (t3) e task que falha de novo (t1)
+import time as _t
+t=qm.reexecutar_task(cfg,{"user":U,"pass":P},"t3","Recarga",lambda m:None,intervalo=0.5)
+assert t["statusCode"]==7 and t["ranToday"], t
+d3=[x for x in qm.carregar_dia(cfg,dia["date"])["tasks"] if x["id"]=="t3"][0]; assert d3["reexecucoes"]==1 and d3["reexecutadaEm"]
+t=qm.reexecutar_task(cfg,{"user":U,"pass":P},"t1","Recarga",lambda m:None,intervalo=0.5)
+assert t["statusCode"]==8 and t["log"]["available"] and t["diagnostico"]["categoria"]=="Arquivo de origem", t
+try: qm.reexecutar_task(cfg,{"user":U,"pass":P},"proibida","Recarga",lambda m:None,intervalo=0.1); raise SystemExit("403 passou")
+except qm.Erro as e: assert "encontrou" in str(e) or "permissão" in str(e), e
+# pela tela (rotas do app, numa thread, como o botão faz)
+app=qm.App(cfg)
+app.r_reexecutar({"id":"t2","nome":"Reload Estoque","tipo":"Recarga"},{})
+try: app.r_reexecutar({"id":"t2","nome":"Reload Estoque"},{}); raise SystemExit("deixou rodar duas vezes")
+except qm.Erro as e: assert "já está rodando" in str(e)
+fim=_t.time()+30
+while app.r_reexecucoes(None,{})["t2"]["estado"]=="rodando" and _t.time()<fim: _t.sleep(0.3)
+r=app.r_reexecucoes(None,{})["t2"]; assert r["estado"]=="fim" and r["resultado"]["situacao"], r
+app.r_reexec_limpar({"id":"t2"},{}); assert "t2" not in app.r_reexecucoes(None,{})
+print("rodar novamente OK")
 print("TUDO OK")

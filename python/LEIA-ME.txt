@@ -1,1 +1,35 @@
-﻿
+﻿MONITOR DE CARGAS QLIK - versão Python
+
+Confere todo dia se as tasks do Qlik Sense rodaram, baixa o log das que
+falharam, aponta a causa provável e sugere a solução.
+
+COMO ABRIR
+  1. Instale o Python 3.8 ou mais novo (python.org). Na instalação, marque
+     "Add python.exe to PATH".
+  2. Dê dois cliques em "Abrir Monitor Qlik.bat" (ou em qlik_monitor.pyw).
+  Não precisa instalar mais nada. Se preferir não instalar o Python, baixe
+  o QlikMonitor.exe na página de releases.
+
+PRIMEIRO USO (aba Configuração)
+  1. Conexão: endereço da QMC (ex.: qlik.empresa.com) e a pasta onde os
+     relatórios e logs ficam salvos.
+  2. Usuário do Qlik: usuário (DOMINIO\usuario) e senha. A senha fica
+     guardada com a criptografia do Windows, só para o seu usuário.
+  3. Quais tasks monitorar: escolha por tag ou pelos outros filtros da QMC
+     e use "Pré-visualizar" para conferir a lista.
+  4. Verificação diária: escolha o horário e clique em Agendar.
+  5. Opcional: e-mail do relatório e atualização automática.
+
+NO DIA A DIA
+  - Painel do dia: resultado de cada task, com log, diagnóstico e filtros
+    por status e tipo de erro.
+  - Rodar novamente: roda a task de novo no Qlik (como o Start da QMC) e
+    atualiza o painel quando ela terminar. Vale para qualquer task.
+  - Anexar log: para analisar um log que você já tem.
+  - Perguntar ao Claude: abre o claude.ai com a pergunta pronta.
+
+ONDE FICAM OS DADOS
+  Configuração e senha: %APPDATA%\QlikMonitor
+  Relatórios, JSON e logs: a pasta escolhida em Configuração.
+
+Projeto: https://github.com/gupcampos/Qlik-monitor
