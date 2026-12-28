@@ -17,6 +17,7 @@ Roda na sua máquina, com o seu usuário da QMC. Não instala nada no servidor d
 - **Análise com IA (opcional):**
   - com uma chave da API do Claude, a análise é automática;
   - sem chave, o botão **Perguntar ao Claude** copia uma pergunta pronta, com o trecho do log que importa, para colar no claude.ai (funciona no plano gratuito).
+- **Rodar novamente:** qualquer task do painel, com falha ou não, pode ser rodada de novo com um clique (o mesmo que o Start da QMC). O app acompanha a execução e atualiza o painel com o novo resultado.
 - **Painel do dia** com filtros por status e por tipo de erro, gráfico de "Erros por tipo" e histórico por dia.
 - **Relatório HTML** do dia, com os mesmos filtros, e um **JSON** com todos os dados.
 - **Exportação em CSV:** a cada verificação, grava tabelas (execuções, tasks e soluções) numa pasta compartilhada, para usar em outras ferramentas.

@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -46,6 +47,7 @@ func TestNTLMv2Vector(t *testing.T) {
 func fakeQlik(t *testing.T, mode string) *httptest.Server {
 	const user, pass = `EMPRESA\joao`, "S3nha!"
 	authed := map[string]bool{}
+	iniciadas := map[string]time.Time{} // task -> quando o "Start" foi pedido
 	logTxt := "\xff\xfe" + string(utf16le("20261211T060151 LOAD * FROM [lib://QVDs/Clientes.qvd] (qvd)\r\n20261211T060151 Error: Cannot open file: 'lib://QVDs/Clientes.qvd'\r\nExecution Failed\r\n"))
 	var srv *httptest.Server
 	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -127,14 +129,26 @@ func fakeQlik(t *testing.T, mode string) *httptest.Server {
 		switch {
 		case p == "/qrs/about":
 			w.Write([]byte(`{"buildVersion":"14.187.3"}`))
+		case strings.HasPrefix(p, "/qrs/task/") && strings.HasSuffix(p, "/start"):
+			if r.Method != "POST" {
+				w.WriteHeader(405)
+				return
+			}
+			id := strings.TrimSuffix(strings.TrimPrefix(p, "/qrs/task/"), "/start")
+			if id == "proibida" {
+				w.WriteHeader(403)
+				return
+			}
+			iniciadas[id] = time.Now().UTC()
+			w.WriteHeader(204)
 		case p == "/qrs/reloadtask/full":
-			fmt.Fprintf(w, `[
+			w.Write(simularExecucao(iniciadas, r.URL.Query().Get("filter"), fmt.Sprintf(`[
 {"id":"t1","name":"Reload Vendas","enabled":true,"app":{"id":"a1","name":"Vendas","stream":{"name":"Comercial"}},"modifiedByUserName":"EMPRESA\\\\maria","customProperties":[{"value":"Alta","definition":{"name":"Criticidade"}}],"tags":[{"name":"Diario"}],"operational":{"lastExecutionResult":{"status":8,"startTime":"%[1]sT09:00:00.000Z","stopTime":"%[1]sT09:01:00.000Z","duration":60000,"fileReferenceID":"f1","details":[{"message":"Task finished with state FinishedFail"}]}}},
 {"id":"t2","name":"Reload Estoque","enabled":true,"app":{"id":"a2","name":"Estoque","stream":{"name":"Operacoes"}},"tags":[{"name":"Diario"}],"operational":{"lastExecutionResult":{"status":8,"startTime":"%[1]sT09:30:00.000Z","stopTime":"%[1]sT09:31:00.000Z","duration":60000,"fileReferenceID":"00000000-0000-0000-0000-000000000000","details":[{"message":"Reload failed: ORA-12170: TNS:Connect timeout occurred"}]}}},
 {"id":"t3","name":"Reload RH","enabled":true,"app":{"id":"a3","name":"RH","stream":{"name":"RH"}},"tags":[{"name":"Diario"}],"operational":{"lastExecutionResult":{"status":7,"startTime":"%[1]sT08:00:00.000Z","stopTime":"%[1]sT08:02:00.000Z","duration":120000,"fileReferenceID":"f3","details":[]}}},
 {"id":"t5","name":"Teste Homolog","enabled":false,"app":{"id":"a5","name":"Sandbox"},"tags":[{"name":"Dev"}],"operational":{"lastExecutionResult":{"status":8,"startTime":"%[1]sT08:00:00.000Z","duration":1000,"details":[]}}},
 {"id":"t4","name":"Reload Antigo","enabled":true,"app":{"id":"a4","name":"X"},"tags":[{"name":"Diario"}],"operational":{"lastExecutionResult":{"status":7,"startTime":"2020-01-01T08:00:00.000Z","stopTime":"2020-01-01T08:02:00.000Z","duration":1000,"details":[]}}}
-]`, day)
+]`, day)))
 		case p == "/qrs/externalprogramtask/full":
 			w.Write([]byte(`[{"id":"e1","name":"Copia arquivos","enabled":true,"path":"C:\\\\scripts\\\\copia.bat","tags":[{"name":"Diario"}],"operational":{"lastExecutionResult":{"status":8,"details":[]}}}]`))
 		case p == "/qrs/usersynctask/full":
@@ -265,4 +279,35 @@ func TestFiltros(t *testing.T) {
 	if _, _, err := q.scriptLog(ts[0]); err == nil || !strings.Contains(err.Error(), "não geram log") {
 		t.Fatal(err)
 	}
+}
+
+// simularExecucao aplica o filtro "id eq X" e, para task iniciada, mostra Started
+// nos primeiros 2 s e depois o fim (sucesso; "t1" termina com falha de novo).
+func simularExecucao(iniciadas map[string]time.Time, filtro, corpo string) []byte {
+	var ts []map[string]any
+	if err := json.Unmarshal([]byte(corpo), &ts); err != nil {
+		panic(err)
+	}
+	saida := []map[string]any{}
+	for _, t := range ts {
+		id, _ := t["id"].(string)
+		if filtro != "" && filtro != "id eq "+id {
+			continue
+		}
+		if quando, ok := iniciadas[id]; ok {
+			r := t["operational"].(map[string]any)["lastExecutionResult"].(map[string]any)
+			r["startTime"] = quando.Format("2006-01-02T15:04:05.000Z")
+			if time.Since(quando) < 2*time.Second {
+				r["status"] = 2
+			} else if id == "t1" {
+				r["status"] = 8
+			} else {
+				r["status"] = 7
+				r["details"] = []any{}
+			}
+		}
+		saida = append(saida, t)
+	}
+	b, _ := json.Marshal(saida)
+	return b
 }
